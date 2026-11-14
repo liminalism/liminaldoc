@@ -313,6 +313,31 @@ record docwrite.work.manuscript-reliability/1 : work {
     author "dk"
 }
 
+record docwrite.work.pages-table-import/1 : work {
+    title "Import table-based Apple Pages documents in the writer"
+    state completed
+    intent """
+        Add native Apple Pages import in the writer, including editable tables whose row and column relationships preserve service and price data. The supplied service price.pages is a modern IWA package with 16 populated tables; its body text contains object anchors rather than the table contents. Assess iwork as a native parsing dependency, preserve source files and visibly report unsupported layout, formatting, and other content. Add model, editing, persistence, layout and import coverage with non-private representative fixtures. Route Pages to the writer; keep the reader read-only and focused on reading-oriented formats. Do not silently flatten tables or claim round-trip fidelity.
+        """
+    acceptance {
+        check pages-tables {
+            statement """
+                Open and edit a representative table-based Pages document in the writer, preserving displayed row and column associations and leaving the source untouched.
+                """
+            method manual
+            verified_by [ @docwrite.evidence.pages-table-render/1 ]
+        }
+        check persistence {
+            statement """
+                Automated tests cover table imports, editing, and save/reopen with representative fixtures.
+                """
+            method command
+            command "cargo test -p docwrite-app"
+            verified_by [ @docwrite.evidence.pages-table-import-tests/1 ]
+        }
+    }
+}
+
 record docwrite.work.pdf-document-tab/1 : work {
     title "PDF document tab alongside manuscript tabs"
     state proposed
@@ -525,6 +550,55 @@ record docwrite.work.writer-autosave-interval/1 : work {
     author "dk"
 }
 
+record docwrite.work.writer-controls-chapters-close/1 : work {
+    title "Simplify writer controls, optional chapters and automatic close saves"
+    state completed
+    scope [
+        path "crates/docwrite-app/**",
+        path "crates/docwrite-export/**",
+        path "crates/docwrite-model/**",
+        path "crates/docwrite-typeset/**"
+    ]
+    intent """
+        Replace font size step buttons and paragraph-style cycling with list dropdowns; close documents automatically to their chosen bundle or a unique default name without dialogs; start with no explicit chapter and use one Chapter action to add or rename a chapter at the visible page.
+        """
+    acceptance {
+        check build {
+            statement """
+                All workspace targets compile.
+                """
+            method command
+            command "cargo check --workspace --all-targets"
+            verified_by [ @docwrite.evidence.writer-controls-chapters-close-build/1 ]
+        }
+        check chapters {
+            statement """
+                New documents render/export without an unsolicited chapter title. Chapter control names or renames the visible page chapter; new boundaries preserve text and support undo and save/reopen.
+                """
+            method command
+            command "cargo test -p docwrite-model -p docwrite-typeset -p docwrite-app -p docwrite-export"
+            verified_by [ @docwrite.evidence.writer-controls-chapters-close-tests/1 ]
+        }
+        check close-save {
+            statement """
+                Window/tab close saves unnamed and named content automatically without save dialogs; default names avoid collisions and recoverable saves survive reopening.
+                """
+            method command
+            command "cargo test -p docwrite-app"
+            verified_by [ @docwrite.evidence.writer-controls-chapters-close-tests/1 ]
+        }
+        check dropdowns {
+            statement """
+                Font size and paragraph-style controls open selectable lists; selecting an item applies it and closes the list; keyboard dismissal and navigation work.
+                """
+            method command
+            command "cargo test -p docwrite-app"
+            verified_by [ @docwrite.evidence.writer-controls-chapters-close-tests/1 ]
+        }
+    }
+    implements [ @docwrite.req.optional-chapters-and-quiet-close ]
+}
+
 record docwrite.work.writer-open-recent-scroll/1 : work {
     title "Open and type: caret page on reopen, File menu with recent files, free scrolling"
     state completed
@@ -671,6 +745,43 @@ record docwrite.work.writer-prompt-editing/1 : work {
         }
     }
     part_of [ @docwrite.milestone.m6-writer-ready ]
+    author "dk"
+}
+
+record docwrite.work.writer-text-selection/1 : work {
+    title "Restore writer mouse selection and standard editing motions"
+    state completed
+    scope [ path "crates/docwrite-app/**", path "crates/docwrite-model/**" ]
+    intent """
+        Wire mouse selection through writer events and restore familiar line navigation and word deletion.
+        """
+    acceptance {
+        check navigation {
+            statement """
+                Writer line Home/End, arrow collapse, and word deletion behave predictably without breaking existing editing and document tests.
+                """
+            method command
+            command "cargo test -p docwrite-model -p docwrite-app"
+            verified_by [ @docwrite.evidence.writer-text-selection-tests/1 ]
+        }
+        check selection {
+            statement """
+                Real writer event handlers support dragging, Shift-click, word and paragraph selection, replacing selected text and undo, with highlight rendering and safe release/cancel behavior.
+                """
+            method command
+            command "cargo test -p docwrite-app"
+            verified_by [ @docwrite.evidence.writer-text-selection-tests/1 ]
+        }
+        check workspace {
+            statement """
+                All workspace targets compile.
+                """
+            method command
+            command "cargo check --workspace --all-targets"
+            verified_by [ @docwrite.evidence.writer-text-selection-check/1 ]
+        }
+    }
+    implements [ @docwrite.req.standard-editor-basics ]
     author "dk"
 }
 

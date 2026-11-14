@@ -20,7 +20,7 @@
 use std::sync::OnceLock;
 
 use cosmic_text::FontSystem;
-use pdf_font::StandardFont;
+use exprim::font::StandardFont;
 
 /// Family names the embedded base-14 programs registered under, discovered
 /// from the database rather than assumed from the file names.

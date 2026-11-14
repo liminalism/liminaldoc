@@ -47,6 +47,10 @@ pub enum Action {
     Spread,
     /// Set or remove the table of contents.
     Contents,
+    /// Enter or leave WordPerfect 5.1 full-screen writing mode.
+    Fullscreen,
+    /// Open or close the Settings pane.
+    Settings,
 }
 
 /// What a prompt's text is for.
@@ -297,6 +301,20 @@ impl Editor {
             36.0,
             30.0,
         );
+        push(
+            Action::Fullscreen,
+            "WP51".into(),
+            self.fullscreen,
+            42.0,
+            32.0,
+        );
+        push(
+            Action::Settings,
+            if compact { "Set" } else { "Settings" }.into(),
+            self.settings_open,
+            54.0,
+            28.0,
+        );
         out
     }
 
@@ -315,6 +333,8 @@ impl Editor {
             Action::OpenSource => self.open_prompt(PromptKind::OpenSource),
             Action::Spread => self.set_spread(!self.spread),
             Action::Contents => self.toggle_contents(),
+            Action::Fullscreen => self.toggle_fullscreen(),
+            Action::Settings => self.toggle_settings(),
         }
     }
 
@@ -956,10 +976,12 @@ impl Editor {
             }
             self.paint_page_label(painter, face, &prompt.text, text_x, baseline, size);
             let caret_x = text_x + caret_offset;
-            painter.fill_rect(
-                liminalkit_raster::Rect::new(caret_x, text_top, caret_w, text_h),
-                self.theme_now.ink,
-            );
+            if self.caret_visible {
+                painter.fill_rect(
+                    liminalkit_raster::Rect::new(caret_x, text_top, caret_w, text_h),
+                    self.theme_now.ink,
+                );
+            }
             painter.pop_clip();
             self.caret = Some(crate::CaretRect {
                 x: f64::from(caret_x),

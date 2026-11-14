@@ -10,7 +10,7 @@ description = "PDF and Markdown export (IDML later) for lege-docwrite"
 docwrite-model = { workspace = true }
 docwrite-typeset = { workspace = true }
 lege-pdf-write = { workspace = true }
-lege-pdf-read = { workspace = true }
+exprim = { workspace = true }
 subsetter = "0.2.6"
 
 [lints]

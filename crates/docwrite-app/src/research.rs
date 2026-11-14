@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use docwrite_model::SourceNote;
 use docwrite_typeset::Face;
-use lege_pdf_read::{NativeTextWord, RasterPlane, RasterProduct, RenderSession};
+use exprim::{NativeTextWord, RasterPlane, RasterProduct, RenderSession};
 use liminalkit_raster::{Bitmap, Rect, ScaleFilter};
 
 use crate::Editor;
@@ -351,7 +351,7 @@ impl Editor {
             }
         }
         research.words =
-            lege_pdf_read::positioned_words(&research.session, research.page, width, height)
+            exprim::positioned_words(&research.session, research.page, width, height)
                 .unwrap_or_default();
         research.raster = Some((research.page, width, height, bitmap));
     }

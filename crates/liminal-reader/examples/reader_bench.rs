@@ -329,11 +329,11 @@ fn seek_pages(page_count: u32, count: usize) -> Vec<PageIndex> {
 #[cfg(feature = "pdf-engine")]
 fn generate_corpus(dir: &Path) {
     std::fs::create_dir_all(dir).expect("corpus dir");
-    let classic = pdf_test_support::builder::multipage_classic(1000);
+    let classic = exprim::test_support::builder::multipage_classic(1000);
     std::fs::write(dir.join("classic-1000.pdf"), classic).expect("write");
-    let scan = pdf_test_support::builder::raster_scan(9, true);
+    let scan = exprim::test_support::builder::raster_scan(9, true);
     std::fs::write(dir.join("scan-9.pdf"), scan).expect("write");
-    let mixed = pdf_test_support::builder::vector_with_raster_outlier(200, 100);
+    let mixed = exprim::test_support::builder::vector_with_raster_outlier(200, 100);
     std::fs::write(dir.join("vector-200.pdf"), mixed).expect("write");
     println!(
         "wrote classic-1000.pdf, scan-9.pdf, vector-200.pdf to {}",

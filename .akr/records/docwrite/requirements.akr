@@ -30,6 +30,30 @@ record docwrite.req.minimal-writer-navigation/1 : requirement {
     author "dk"
 }
 
+record docwrite.req.optional-chapters-and-quiet-close/1 : requirement {
+    title "Direct formatting choices, optional chapters and uninterrupted close"
+    state proposed
+    scope [
+        path "crates/docwrite-app/**",
+        path "crates/docwrite-export/**",
+        path "crates/docwrite-model/**"
+    ]
+    statement """
+        The writer offers font sizes and paragraph kinds as dropdown lists. Closing a tab or window saves automatically without a Save As interruption, using a default name when no destination was chosen. A plain document has no implicit named chapter. One Chapter control names or renames the chapter starting on the visible page, creating a boundary there when needed.
+        """
+    author "dk"
+}
+
+record docwrite.req.standard-editor-basics/1 : requirement {
+    title "Writer supports familiar text editor basics"
+    state proposed
+    scope [ path "crates/docwrite-app/**", path "crates/docwrite-model/**" ]
+    statement """
+        The writer must allow selecting and editing text like a standard text editor, using Windows Notepad as the general baseline: mouse and keyboard selection, clipboard editing, undo/redo, familiar caret navigation and deletion, find/replace, and file open/save.
+        """
+    author "dk"
+}
+
 record docwrite.req.typing-latency/1 : requirement {
     title "Typing never waits on work unrelated to the edited paragraph"
     state proposed

@@ -1,8 +1,7 @@
-# Liminaldoc: separate reader and writer executables behind one entry point.
+# Liminaldoc: separate reader and writer executables.
 [workspace]
 resolver = "3"
 members = [
-    "crates/liminaldoc",
     "crates/liminal-reader",
     "crates/docwrite-model",
     "crates/docwrite-typeset",
@@ -24,7 +23,7 @@ docwrite-export = { path = "crates/docwrite-export" }
 ropey = "1.6.1"
 unicode-segmentation = "1.12"
 
-# Lege crates, consumed by path from the sibling trees. They keep inheriting
+# Lege and exprim crates, consumed by path from the sibling trees. They keep inheriting
 # from the ecosystem workspace root; only the dependency edge is ours.
 #
 # The ecosystem root's [patch] entries for jbig2enc-rust and jp2lam do not
@@ -32,9 +31,8 @@ unicode-segmentation = "1.12"
 # need no repeating here; if a transitive git-sourced codec dependency ever
 # appears, it must be re-patched in this manifest.
 lege-pdf-write = { path = "../Lege-ecosystem/lege-pdf/write" }
-lege-pdf-read = { path = "../Lege-ecosystem/lege-pdf/read" }
-pdf-font = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-font" }
-pdf-text = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-text" }
+# The PDF engine, from the sibling exprim checkout.
+exprim = { path = "../exprim" }
 
 # liminalkit: sibling repository next to Lege-ecosystem, path-only.
 liminalkit-raster = { path = "../liminalkit/crates/liminalkit-raster" }
@@ -59,15 +57,7 @@ pulldown-cmark = "0.13"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 softbuffer = "0.4.8"
-pdf-source = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-source" }
-pdf-document = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-document" }
-pdf-security = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-security" }
-pdf-content = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-content" }
-pdf-page-ir = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-page-ir" }
-pdf-render-api = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-render-api" }
-pdf-render-cpu = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-render-cpu" }
-pdf-render-wgpu = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-render-wgpu" }
-pdf-test-support = { path = "../Lege-ecosystem/lege-pdf/render/crates/pdf-test-support" }
+lege-render-wgpu = { path = "../Lege-ecosystem/lege-render-wgpu" }
 
 [workspace.lints.rust]
 unsafe_code = "warn"

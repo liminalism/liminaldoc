@@ -21,7 +21,7 @@ docwrite-export = { workspace = true }
 unicode-segmentation = { workspace = true }
 tempfile = { workspace = true }
 liminalkit-raster = { workspace = true }
-lege-pdf-read = { workspace = true }
+exprim = { workspace = true }
 liminalkit-shell = { workspace = true }
 liminalkit-windowing = { workspace = true }
 winit = { workspace = true }
@@ -30,6 +30,9 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2
 quick-xml = "0.41.0"
 docx-rust = "0.1.11"
 iwork = "0.4.0"
+
+[build-dependencies]
+liminalkit-raster = { workspace = true }
 
 [lints]
 workspace = true

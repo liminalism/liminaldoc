@@ -35,7 +35,10 @@ pub use scrollbar::{SCROLLBAR_W, ScrollbarLayout};
 pub use toolbar::{Action, Button, PromptKind, TOOLBAR_H};
 pub use trace::{FrameMetrics, InputTrace, ReplayStep, TraceCommand};
 use view::Sidebar;
-pub use view::{NIGHT, PAPER, PointerShape, SANZO_EARTH, SANZO_SEA, Theme, WARM, WORDPERFECT};
+pub use view::{
+    CursorBlink, NIGHT, PAPER, PageMargins, PointerShape, SANZO_EARTH, SANZO_SEA, SettingKind,
+    SettingsRow, Theme, WARM, WORDPERFECT,
+};
 
 use docwrite_model::{Book, Direction, Motion, NoteId, Position, Selection};
 use docwrite_typeset::{
@@ -237,6 +240,12 @@ pub struct Editor {
     row_pitch: f64,
     /// Pages per row the last paint drew (two in spread view).
     per_row: u32,
+    cursor_blink: CursorBlink,
+    caret_visible: bool,
+    last_caret_toggle: Instant,
+    page_margins: PageMargins,
+    wp51_blue: bool,
+    settings_open: bool,
 }
 
 impl Editor {
@@ -310,6 +319,12 @@ impl Editor {
             scroll_grab: None,
             row_pitch: 800.0,
             per_row: 1,
+            cursor_blink: CursorBlink::Slow,
+            caret_visible: true,
+            last_caret_toggle: Instant::now(),
+            page_margins: PageMargins::Standard,
+            wp51_blue: true,
+            settings_open: false,
         }
     }
 
@@ -377,6 +392,9 @@ impl Editor {
         // A click goes where it lands; it never returns to a footnote anchor.
         self.abandon_footnote();
         if self.menu_pointer(pressed) {
+            return;
+        }
+        if self.settings_pointer(pressed) {
             return;
         }
         if self.scrollbar_pointer(pressed) {
@@ -497,6 +515,7 @@ impl Editor {
         self.line_end = None;
         let _ = self.book.move_caret(Motion::Char(Direction::Backward));
         self.follow_caret = true;
+        self.reset_caret_blink();
     }
 
     /// Move the caret one character on.
@@ -504,6 +523,7 @@ impl Editor {
         self.line_end = None;
         let _ = self.book.move_caret(Motion::Char(Direction::Forward));
         self.follow_caret = true;
+        self.reset_caret_blink();
     }
 
     /// Extend the selection one character back.
@@ -513,6 +533,7 @@ impl Editor {
             .book
             .extend_selection(Motion::Char(Direction::Backward));
         self.follow_caret = true;
+        self.reset_caret_blink();
     }
 
     /// Extend the selection one character on.
@@ -520,6 +541,7 @@ impl Editor {
         self.line_end = None;
         let _ = self.book.extend_selection(Motion::Char(Direction::Forward));
         self.follow_caret = true;
+        self.reset_caret_blink();
     }
 
     /// Insert text the input method finished composing.
@@ -652,10 +674,11 @@ impl Editor {
         let gap = (3.0 * self.ui_scale).round().max(1.0) as i32;
         let max_w = ((content_w - 2 * gap) / per_row).max(1);
         let max_h = (height - bar - status_h - 2 * gap).max(1);
+        let notional_w = max_w.min((1280.0 * self.ui_scale).round() as i32);
         let (page_w, page_h) = if self.fullscreen {
             fit_page_size(trim_w, trim_h, max_w, max_h)
         } else {
-            fit_page_size(trim_w, trim_h, max_w, i32::MAX)
+            fit_page_size(trim_w, trim_h, notional_w, i32::MAX)
         };
         self.row_pitch = f64::from((page_h + gap).max(1));
         self.per_row = per_row as u32;
@@ -819,7 +842,8 @@ impl Editor {
             }
         }
         if let Some(face) = face {
-            // The menu sits over everything, the status line included.
+            // The settings pane and menu sit over everything, the status line included.
+            self.paint_settings_pane(&mut painter, face, width);
             self.paint_file_menu(&mut painter, face);
         }
         self.document = document;
@@ -963,7 +987,7 @@ impl Editor {
                 && let Some((_, line)) = self.caret_line()
             {
                 let scale = slot.width as f32 / document.geometry().page_width;
-                let y = slot.top as f32 + line.baseline * scale;
+                let y = slot.top as f32 + self.line_baseline_px(document, line.baseline, scale);
                 let upper = self.toolbar_height() as f32 + line.em * scale;
                 let lower = self.frame_height as f32 - line.em * scale;
                 let delta = if y > lower {
@@ -1063,14 +1087,15 @@ impl Editor {
             .min(page_h as f32 / geometry.page_height.max(1.0))
             .max(0.05);
         painter.push_clip(liminalkit_raster::Rect::new(left, top, page_w, page_h));
+        let inset = self.page_inset_pt(document, page);
         if let Some(head) = document.page_running_head(page) {
             self.paint_page_label(
                 painter,
                 document.face(),
                 &head,
-                left + (document.page_content_inset(page) * scale) as i32,
-                top + (12.0 * scale) as i32,
-                10.0 * scale,
+                left + (inset * scale) as i32,
+                top + ((self.top_margin_px() * 0.45) as i32).max(10),
+                (9.5 * self.ui_scale).min(10.0 * scale),
             );
         }
         if let Some(folio) = document.page_folio(page) {
@@ -1086,14 +1111,14 @@ impl Editor {
         let lines = document.page_painted_lines(page);
         let inset = document.page_content_inset(page);
         let mut caret_x = left + (inset * scale) as i32;
-        let mut caret_y = top + geometry.margin_top as i32;
+        let mut caret_y = top + self.top_margin_px().round() as i32;
         let mut saw_focus = false;
         let face = document.face();
         let line_end = self
             .line_end
             .filter(|(position, _, _)| *position == self.book.selection().focus);
         for line in lines.iter() {
-            let baseline = top + (line.baseline * scale) as i32;
+            let baseline = top + self.line_baseline_px(document, line.baseline, scale).round() as i32;
             let start_x = left as f32 + (inset + line.indent) * scale;
             let line_start = line
                 .glyphs
@@ -1186,10 +1211,12 @@ impl Editor {
                     self.theme_now.ink,
                 );
             }
-            painter.fill_rect(
-                liminalkit_raster::Rect::new(caret_x, caret_y, 2, height),
-                self.theme_now.ink,
-            );
+            if self.caret_visible {
+                painter.fill_rect(
+                    liminalkit_raster::Rect::new(caret_x, caret_y, 2, height),
+                    self.theme_now.ink,
+                );
+            }
             self.caret = Some(CaretRect {
                 x: caret_x as f64,
                 y: caret_y as f64,
@@ -1269,10 +1296,12 @@ impl Editor {
                     self.theme_now.ink,
                 );
             }
-            painter.fill_rect(
-                liminalkit_raster::Rect::new(caret_x, caret_y, 2, height),
-                self.theme_now.ink,
-            );
+            if self.caret_visible {
+                painter.fill_rect(
+                    liminalkit_raster::Rect::new(caret_x, caret_y, 2, height),
+                    self.theme_now.ink,
+                );
+            }
             self.caret = Some(CaretRect {
                 x: caret_x as f64,
                 y: caret_y as f64,
@@ -1564,6 +1593,57 @@ pub(crate) fn family_defs() -> Vec<FamilyDef> {
             ],
         });
     }
+    #[cfg(target_os = "windows")]
+    {
+        let mut win_dirs = Vec::new();
+        if let Some(windir) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot"))
+        {
+            win_dirs.push(std::path::PathBuf::from(windir).join("Fonts"));
+        }
+        win_dirs.push(std::path::PathBuf::from(r"C:\Windows\Fonts"));
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            win_dirs.push(
+                std::path::PathBuf::from(local_app_data)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Fonts"),
+            );
+        }
+        let win_file = |file: &str| {
+            win_dirs
+                .iter()
+                .map(|dir| dir.join(file))
+                .collect::<Vec<_>>()
+        };
+        for (name, [regular, bold, italic, bold_italic]) in [
+            (
+                "Georgia",
+                ["georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"],
+            ),
+            (
+                "Times New Roman",
+                ["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"],
+            ),
+            (
+                "Segoe UI",
+                ["segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"],
+            ),
+            (
+                "Arial",
+                ["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"],
+            ),
+        ] {
+            defs.push(FamilyDef {
+                name,
+                files: [
+                    win_file(regular),
+                    win_file(bold),
+                    win_file(italic),
+                    win_file(bold_italic),
+                ],
+            });
+        }
+    }
     let mut roots = vec![std::path::PathBuf::from("/usr/share/fonts")];
     if let Some(home) = std::env::var_os("HOME") {
         let home = std::path::PathBuf::from(home);
@@ -1629,11 +1709,18 @@ pub(crate) fn family_defs() -> Vec<FamilyDef> {
             ],
         });
     }
-    let noto = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf");
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    #[cfg(not(target_os = "windows"))]
+    let noto =
+        vec![manifest.join("../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf")];
+    #[cfg(target_os = "windows")]
+    let noto = vec![
+        manifest.join("../../liminalkit/crates/liminalkit-test-fonts/fonts/NotoSans-Regular.ttf"),
+        manifest.join("../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf"),
+    ];
     defs.push(FamilyDef {
         name: "Noto Sans",
-        files: [vec![noto], Vec::new(), Vec::new(), Vec::new()],
+        files: [noto, Vec::new(), Vec::new(), Vec::new()],
     });
     defs
 }

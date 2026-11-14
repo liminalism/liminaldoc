@@ -114,6 +114,11 @@ pub(crate) fn import_book(path: &Path) -> Result<Book, String> {
                 .map_err(model_error)?;
         }
     }
+    if let Some(&first) = ids.first() {
+        let _ = book.set_selection(docwrite_model::Selection::collapsed(
+            docwrite_model::Position::new(first, 0),
+        ));
+    }
     Ok(book)
 }
 

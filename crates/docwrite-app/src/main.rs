@@ -8,6 +8,8 @@
 //! Without a display the window is not opened; the process says so and
 //! exits. It does not pretend to have drawn.
 
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -711,6 +713,7 @@ impl EditorApp {
             }
             "KeyG" => self.tabs.open_prompt(PromptKind::GoToPage),
             "Backslash" => self.tabs.toggle_sidebar(),
+            "Comma" => self.tabs.toggle_settings(),
             digit if alt && digit.starts_with("Digit") => {
                 if let Ok(number) = digit.trim_start_matches("Digit").parse::<usize>() {
                     self.tabs.set_block_kind_number(number);
@@ -924,14 +927,23 @@ impl liminalkit_windowing::PixelApp for EditorApp {
         if self.tabs.selection_needs_scroll() {
             return Some(Duration::from_millis(30));
         }
-        self.tabs
+        let save_tick = self
+            .tabs
             .iter()
             .any(|editor| editor.needs_save_tick())
-            .then_some(Duration::from_millis(500))
+            .then_some(Duration::from_millis(500));
+        let blink_tick = self.tabs.cursor_blink_interval();
+        match (save_tick, blink_tick) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     fn tick(&mut self) {
         self.tabs.selection_scroll_tick();
+        self.tabs.tick_cursor_blink();
         let mut errors = Vec::new();
         for editor in self.tabs.iter_mut() {
             editor.autosave_if_due(self.autosave_interval);
@@ -1016,9 +1028,11 @@ impl liminalkit_windowing::PixelApp for EditorApp {
         };
         match event.key {
             KeyInput::Function(11) => self.tabs.toggle_fullscreen(),
+            KeyInput::Enter if modifiers.alt => self.tabs.toggle_fullscreen(),
             KeyInput::Function(3) => {
                 self.tabs.find_again();
             }
+            KeyInput::Escape if self.tabs.settings_open() => self.tabs.set_settings_open(false),
             KeyInput::Escape if self.tabs.is_fullscreen() => self.tabs.set_fullscreen(false),
             KeyInput::Left if word => self.tabs.move_word(false, shift),
             KeyInput::Right if word => self.tabs.move_word(true, shift),

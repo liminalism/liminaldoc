@@ -2,22 +2,22 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use pdf_content::PageCompiler;
-use pdf_document::{
+use exprim::content::PageCompiler;
+use exprim::document::{
     DocumentLimits, DocumentLinkTarget as PdfLinkTarget, DocumentSnapshot, ParseContext,
 };
-use pdf_page_ir::{DeviceSize, Matrix};
-use pdf_render_api::{
+use exprim::page_ir::{DeviceSize, Matrix};
+use exprim::render_api::{
     AnnotationMode, Background, CancellationToken, OutputFormat, OutputResidency, PageTransform,
     RenderColorPolicy, RenderLimits, RenderQuality, RenderRequest,
 };
-use pdf_render_cpu::{CpuBackendOptions, CpuWorkerContext};
-use pdf_render_wgpu::{
+use exprim::render_cpu::{CpuBackendOptions, CpuWorkerContext};
+use lege_render_wgpu::{
     ExperimentalImageRenderer, ImageRenderExecution, ImageRendererPreference,
     ImageRendererTelemetry,
 };
-use pdf_source::MmapSource;
-use pdf_text::{CharType, TextPage, TextPageOptions};
+use exprim::source::MmapSource;
+use exprim::text::{CharType, TextPage, TextPageOptions};
 
 use crate::geometry::{Affine, PointF, RectF};
 use crate::paint::PixelSurface;
@@ -67,7 +67,7 @@ impl PdfEngine {
         let mut geometries = Vec::with_capacity(snapshot.page_count() as usize);
         for number in 0..snapshot.page_count() {
             let page = snapshot
-                .page(pdf_document::PageIndex(number))
+                .page(exprim::document::PageIndex(number))
                 .map_err(|error| DocumentEngineError::Engine(error.to_string()))?;
             let [x0, y0, x1, y1] = page.crop_box;
             geometries.push(PageGeometry {
@@ -314,10 +314,10 @@ fn compile_pdf_page(
     context.begin_job();
     context.set_cancellation_flag(Some(cancellation.shared_flag()));
     let compilation =
-        compiler.compile_artifacts(snapshot, pdf_document::PageIndex(page.0), context);
+        compiler.compile_artifacts(snapshot, exprim::document::PageIndex(page.0), context);
     context.set_cancellation_flag(None);
     let compilation = compilation.map_err(|error| match error {
-        pdf_content::ContentError::Cancelled => DocumentEngineError::Cancelled,
+        exprim::content::ContentError::Cancelled => DocumentEngineError::Cancelled,
         other => DocumentEngineError::Engine(other.to_string()),
     })?;
     if cancellation.is_cancelled() {
@@ -583,7 +583,7 @@ fn raster_pdf_tile(
             height: demand.page_device_rect.height,
         },
         output_format: OutputFormat::Rgba8PremultipliedSrgb,
-        background: Background::Solid(pdf_page_ir::Color {
+        background: Background::Solid(exprim::page_ir::Color {
             r: f32::from(paper[0]) / 255.0,
             g: f32::from(paper[1]) / 255.0,
             b: f32::from(paper[2]) / 255.0,
@@ -605,7 +605,7 @@ fn raster_pdf_tile(
     let result = renderer
         .render_to_host_with_cpu_context(&request, context)
         .map_err(|error| match error {
-            pdf_render_api::RenderError::Cancelled => DocumentEngineError::Cancelled,
+            exprim::render_api::RenderError::Cancelled => DocumentEngineError::Cancelled,
             other => DocumentEngineError::Engine(other.to_string()),
         })?;
     let renderer_degraded = match &result.execution {
@@ -723,7 +723,7 @@ fn raster_text_structure(
     })
 }
 
-fn device_matrix(crop: pdf_page_ir::Rect, rotation: u16, scale: f64) -> Matrix {
+fn device_matrix(crop: exprim::page_ir::Rect, rotation: u16, scale: f64) -> Matrix {
     match rotation {
         90 => Matrix {
             a: 0.0,
@@ -761,7 +761,7 @@ fn device_matrix(crop: pdf_page_ir::Rect, rotation: u16, scale: f64) -> Matrix {
 }
 
 fn ingest_rgba_to_xrgb(
-    host: &pdf_render_api::HostPage,
+    host: &exprim::render_api::HostPage,
 ) -> Result<PixelSurface, DocumentEngineError> {
     if host.format != OutputFormat::Rgba8PremultipliedSrgb {
         return Err(DocumentEngineError::Engine(
@@ -817,12 +817,12 @@ fn ingest_rgba_to_xrgb(
 /// to a message here would leave the viewer with nothing to match on but
 /// English prose, and no way to tell a reader whose document is merely locked
 /// that it is worth typing a password.
-fn classify_open_error(error: pdf_document::DocumentError) -> DocumentEngineError {
+fn classify_open_error(error: exprim::document::DocumentError) -> DocumentEngineError {
     match error {
-        pdf_document::DocumentError::Security(pdf_security::SecurityError::PasswordRequired) => {
+        exprim::document::DocumentError::Security(exprim::security::SecurityError::PasswordRequired) => {
             DocumentEngineError::PasswordRequired
         }
-        pdf_document::DocumentError::Security(pdf_security::SecurityError::IncorrectPassword) => {
+        exprim::document::DocumentError::Security(exprim::security::SecurityError::IncorrectPassword) => {
             DocumentEngineError::IncorrectPassword
         }
         other => DocumentEngineError::Engine(other.to_string()),
@@ -835,7 +835,7 @@ mod tests {
 
     use std::sync::Arc;
 
-    use pdf_render_api::{HostPage, OutputFormat};
+    use exprim::render_api::{HostPage, OutputFormat};
 
     use super::{
         DocumentEngineError, classify_open_error, decode_geometry_scalar, ingest_rgba_to_xrgb,
@@ -880,11 +880,11 @@ mod tests {
     #[test]
     fn a_locked_document_is_reported_as_a_question_not_a_failure() {
         assert!(matches!(
-            classify_open_error(pdf_security::SecurityError::PasswordRequired.into()),
+            classify_open_error(exprim::security::SecurityError::PasswordRequired.into()),
             DocumentEngineError::PasswordRequired
         ));
         assert!(matches!(
-            classify_open_error(pdf_security::SecurityError::IncorrectPassword.into()),
+            classify_open_error(exprim::security::SecurityError::IncorrectPassword.into()),
             DocumentEngineError::IncorrectPassword
         ));
     }
@@ -894,7 +894,7 @@ mod tests {
         // Nothing the reader can type opens a document the renderer cannot
         // decrypt, so it must not be offered a password field.
         let error = classify_open_error(
-            pdf_security::SecurityError::UnsupportedScheme(pdf_security::EncryptionScheme::None)
+            exprim::security::SecurityError::UnsupportedScheme(exprim::security::EncryptionScheme::None)
                 .into(),
         );
         assert!(matches!(error, DocumentEngineError::Engine(_)));

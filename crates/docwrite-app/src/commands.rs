@@ -466,6 +466,7 @@ impl Editor {
             self.book.move_caret(motion)
         };
         self.follow_caret = true;
+        self.reset_caret_blink();
     }
 
     /// Move to the start of the first paragraph of the book.
@@ -676,8 +677,12 @@ impl Editor {
             })
             .copied()?;
         let document = self.document.as_ref()?;
+        let geometry = document.geometry();
+        let first_line_lead = (geometry.leading - geometry.font_size).max(0.0) / 2.0;
         let page_x = (x - slot.left as f32) / slot.scale;
-        let page_y = (y - slot.top as f32) / slot.scale;
+        let page_y = geometry.margin_top
+            + first_line_lead
+            + (y - slot.top as f32 - self.top_margin_px()) / slot.scale;
         let lines = document.page_painted_lines(slot.page);
         let ids = self.book.block_ids();
         let line = lines
@@ -691,7 +696,7 @@ impl Editor {
                     let dy = line.baseline - line.em * 0.3 - page_y;
                     let style = &document.paragraphs()[line.paragraph].style;
                     let dx = if style.table_row.is_some() {
-                        let left = document.page_content_inset(slot.page) + style.left_indent;
+                        let left = self.page_inset_pt(document, slot.page) + style.left_indent;
                         let right = document.geometry().page_width
                             - document.geometry().margin_outer
                             - style.right_indent;
@@ -703,7 +708,7 @@ impl Editor {
                 };
                 distance(a).total_cmp(&distance(b))
             })?;
-        let inset = document.page_content_inset(slot.page);
+        let inset = self.page_inset_pt(document, slot.page);
         let x = page_x - inset - line.indent;
         let width: f32 = line.glyphs.iter().map(|glyph| glyph.x_advance).sum();
         let byte = if x >= width {
@@ -784,6 +789,7 @@ impl Editor {
         };
         let _ = self.book.set_selection(selection);
         self.follow_caret = true;
+        self.reset_caret_blink();
     }
 
     /// Type one keypress's text, with smart punctuation: straight quotes
@@ -1024,6 +1030,7 @@ impl Editor {
             }
         }
         self.footnote_clamp();
+        self.reset_caret_blink();
     }
 
     /// Move the footnote caret to the start of the note.
@@ -1031,6 +1038,7 @@ impl Editor {
         if let Some(session) = self.footnote.as_mut() {
             session.cursor = 0;
         }
+        self.reset_caret_blink();
     }
 
     /// Move the footnote caret to the end of the note.
@@ -1044,6 +1052,7 @@ impl Editor {
                 .unwrap_or(0);
             session.cursor = len;
         }
+        self.reset_caret_blink();
     }
 
     /// Clamp the session cursor to the body; drop the session when its note
@@ -1117,6 +1126,7 @@ impl Editor {
         self.touch();
         self.layout_stale = true;
         self.follow_caret = true;
+        self.reset_caret_blink();
     }
 }
 

@@ -141,7 +141,7 @@ pub enum SemanticArtifact {
     Synthetic(Arc<SyntheticSemanticPage>),
     Markdown(Arc<super::markdown::MarkdownPage>),
     #[cfg(feature = "pdf-engine")]
-    Pdf(Arc<pdf_content::SemanticPage>),
+    Pdf(Arc<exprim::content::SemanticPage>),
 }
 
 #[derive(Debug, Clone)]
@@ -149,7 +149,7 @@ pub enum CompiledArtifact {
     Synthetic(Arc<SyntheticCompiledPage>),
     Markdown(Arc<super::markdown::MarkdownPage>),
     #[cfg(feature = "pdf-engine")]
-    Pdf(Arc<pdf_page_ir::CompiledPage>),
+    Pdf(Arc<exprim::page_ir::CompiledPage>),
 }
 
 impl CompiledArtifact {
@@ -177,7 +177,7 @@ pub enum TextArtifact {
     Synthetic(Arc<TextSubstrate>),
     #[cfg(feature = "pdf-engine")]
     Pdf {
-        native: Arc<pdf_text::TextPage>,
+        native: Arc<exprim::text::TextPage>,
         substrate: Arc<TextSubstrate>,
     },
 }

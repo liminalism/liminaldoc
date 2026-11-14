@@ -6110,7 +6110,7 @@ mod tests {
     #[test]
     fn pdf_selection_and_copy_through_the_conductor_and_pointer_handlers() {
         use crate::document::pdf_engine::PdfEngine;
-        use pdf_test_support::builder::PdfBuilder;
+        use exprim::test_support::builder::PdfBuilder;
         use std::io::Write;
 
         let mut builder = PdfBuilder::new();

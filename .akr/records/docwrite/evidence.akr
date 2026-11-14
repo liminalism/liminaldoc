@@ -489,6 +489,44 @@ record docwrite.evidence.measured-footnotes/1 : evidence {
         """
 }
 
+record docwrite.evidence.pages-regression/1 : evidence {
+    title "Working tree: model, typesetter and writer test suites and doctests passed. Workspace all-target check passed. Writer and launcher debug binaries built. Strict Clippy all-targets found pre-existing test unwrap and style lint failures; library/binary Clippy passed with only too_many_arguments and len_without_is_empty allowed."
+    state verified
+    result pass
+    method command
+    observed_at git:b95a1db4a32155d986d5fd1719363b9e76d1b833
+    command "cargo test -p docwrite-model -p docwrite-typeset -p docwrite-app --offline"
+    summary """
+        Working tree: model, typesetter and writer test suites and doctests passed. Workspace all-target check passed. Writer and launcher debug binaries built. Strict Clippy all-targets found pre-existing test unwrap and style lint failures; library/binary Clippy passed with only too_many_arguments and len_without_is_empty allowed.
+        """
+    author "dk"
+}
+
+record docwrite.evidence.pages-table-import-tests/1 : evidence {
+    title "Working tree: four tests passed. Supplied modern Pages sample opens; every non-covered source cell text matches imported cell paragraphs. Editing, undo/redo, continuation paragraphs, refusal of deletion across cell boundaries, native metadata/text save-reopen, PDF export and refusals of table-losing exports passed. Source bytes unchanged. Synthetic ZIP/package-directory and unsupported-graphics cases, tall-row text reachability and column-baseline assertions passed."
+    state verified
+    result pass
+    method command
+    observed_at git:b95a1db4a32155d986d5fd1719363b9e76d1b833
+    command "PAGES_SAMPLE='/home/dk/Downloads/service price.pages' cargo test -p docwrite-app --test pages --offline -- --include-ignored"
+    summary """
+        Working tree: four tests passed. Supplied modern Pages sample opens; every non-covered source cell text matches imported cell paragraphs. Editing, undo/redo, continuation paragraphs, refusal of deletion across cell boundaries, native metadata/text save-reopen, PDF export and refusals of table-losing exports passed. Source bytes unchanged. Synthetic ZIP/package-directory and unsupported-graphics cases, tall-row text reachability and column-baseline assertions passed.
+        """
+    author "dk"
+}
+
+record docwrite.evidence.pages-table-render/1 : evidence {
+    title "Working tree: inspected headless writer first-page render of supplied service price.pages after import. Thai and English text are legible, services appear in the first column and corresponding prices in the second. Native import example reported 471 cell paragraphs and 12 reflowed pages, with saved/reopened text equal and original source bytes unchanged. A separate headless pointer test passed for clicking the price cell. No live window interaction was performed. Original page geometry, styling, vertical merges and floating positions are not reproduced."
+    state verified
+    result pass
+    method manual
+    observed_at git:b95a1db4a32155d986d5fd1719363b9e76d1b833
+    summary """
+        Working tree: inspected headless writer first-page render of supplied service price.pages after import. Thai and English text are legible, services appear in the first column and corresponding prices in the second. Native import example reported 471 cell paragraphs and 12 reflowed pages, with saved/reopened text equal and original source bytes unchanged. A separate headless pointer test passed for clicking the price cell. No live window interaction was performed. Original page geometry, styling, vertical merges and floating positions are not reproduced.
+        """
+    author "dk"
+}
+
 record docwrite.evidence.pdf-renders-typeset-pages/1 : evidence {
     title "Exported PDF renders the typeset pages with ink, one PDF page per layout page"
     state verified
@@ -985,6 +1023,44 @@ record docwrite.evidence.writer-compact-window/1 : evidence {
     author "dk"
 }
 
+record docwrite.evidence.writer-controls-chapters-close-build/1 : evidence {
+    title "Final all-target workspace check passed. Production writer/model/export Clippy passed with the previously known len_without_is_empty and too_many_arguments lints allowed. No broad all-target Clippy cleanliness is claimed; prior unrelated publish.rs test unwrap violations remain."
+    state verified
+    result pass
+    method command
+    observed_at git:b95a1db4a32155d986d5fd1719363b9e76d1b833
+    command "cargo check --workspace --all-targets"
+    summary """
+        Final all-target workspace check passed. Production writer/model/export Clippy passed with the previously known len_without_is_empty and too_many_arguments lints allowed. No broad all-target Clippy cleanliness is claimed; prior unrelated publish.rs test unwrap violations remain.
+        """
+    author "dk"
+}
+
+record docwrite.evidence.writer-controls-chapters-close-tests/1 : evidence {
+    title "Full writer/model/typeset/export run passed 193 tests including doctests. After final UI polish and two extra recovery/boundary regressions, all 20 writer binary tests, 10 toolbar tests and 8 structure tests passed. Pointer-driven list choices, keyboard selection and cancellation, menu clipping/scrolling at 2x scale, visible-page chapter add/rename with caret elsewhere, Unicode paragraph splitting with marks/alignment/notes/sections, one-step undo/redo, native save/reopen, plain PDF/Markdown export without invented chapter bookmarks, unique unnamed close saves, all-tab close, failed tab close retention and window-close recovery after Drop were exercised in process. Native desktop dialogs were not invoked."
+    state verified
+    result pass
+    method command
+    observed_at git:b95a1db4a32155d986d5fd1719363b9e76d1b833
+    command "cargo test -p docwrite-model -p docwrite-typeset -p docwrite-app -p docwrite-export; cargo test -p docwrite-app --bin liminaldoc-writer --test toolbar; cargo test -p docwrite-model --test structure_undo"
+    summary """
+        Full writer/model/typeset/export run passed 193 tests including doctests. After final UI polish and two extra recovery/boundary regressions, all 20 writer binary tests, 10 toolbar tests and 8 structure tests passed. Pointer-driven list choices, keyboard selection and cancellation, menu clipping/scrolling at 2x scale, visible-page chapter add/rename with caret elsewhere, Unicode paragraph splitting with marks/alignment/notes/sections, one-step undo/redo, native save/reopen, plain PDF/Markdown export without invented chapter bookmarks, unique unnamed close saves, all-tab close, failed tab close retention and window-close recovery after Drop were exercised in process. Native desktop dialogs were not invoked.
+        """
+    author "dk"
+}
+
+record docwrite.evidence.writer-formatting-dropdown-render/1 : evidence {
+    title "Rendered the snapshot example with --size-menu at 1x and --style-menu at 2x, inspected both final PNGs: one size control, one style control, a single Chapter control, downward arrows, active formatting button, current list item highlight, readable labels and aligned popups. The plain page has no Chapter 1 heading. These are headless renders, not live-window captures."
+    state verified
+    result pass
+    method observation
+    observed_at git:b95a1db4a32155d986d5fd1719363b9e76d1b833
+    summary """
+        Rendered the snapshot example with --size-menu at 1x and --style-menu at 2x, inspected both final PNGs: one size control, one style control, a single Chapter control, downward arrows, active formatting button, current list item highlight, readable labels and aligned popups. The plain page has no Chapter 1 heading. These are headless renders, not live-window captures.
+        """
+    author "dk"
+}
+
 record docwrite.evidence.writer-open-recent-scroll-tests/1 : evidence {
     title "Working tree atop a4968e4b: 79 docwrite-app tests passed, 0 failed, including reopening_a_book_shows_the_page_the_caret_was_saved_on (caret page painted first, typing lands there, Ctrl+Home/End reach book ends), menu tests (commands then recents, digit and arrow selection, outside click closes without moving the caret, long labels shortened), recent tests (touch dedupes and caps at 10, save/load round-trip newest first, existing() filters), scrollbar tests (five X11 wheel notches reach 0.5 page without snapping, three trackpad Moved steps total 0.9 then Ended settles on 1.0, thumb drag reaches the last page and the middle without moving the caret, track clicks page). Workspace all-target check passed; clippy on docwrite-app shows only the warnings already present at HEAD; git diff --check clean."
     state verified
@@ -1058,6 +1134,32 @@ record docwrite.evidence.writer-responsiveness-suite/1 : evidence {
     command "cargo test -p docwrite-model -p docwrite-typeset -p docwrite-export -p docwrite-app -p liminaldoc"
     summary """
         37/37 debug suites green on working tree (model, typeset, export, app incl. new footnote/alignment/paging/font/docx tests)
+        """
+    author "dk"
+}
+
+record docwrite.evidence.writer-text-selection-check/1 : evidence {
+    title "All workspace targets compile on the final working tree. Changed Rust files pass rustfmt --check and git diff --check. Production model/writer Clippy passes with only pre-existing len_without_is_empty and too_many_arguments lints allowed; unrestricted all-target Clippy also encounters pre-existing unwrap_used errors in publish.rs tests."
+    state verified
+    result pass
+    method command
+    observed_at git:b95a1db4a32155d986d5fd1719363b9e76d1b833
+    command "cargo check --workspace --all-targets"
+    summary """
+        All workspace targets compile on the final working tree. Changed Rust files pass rustfmt --check and git diff --check. Production model/writer Clippy passes with only pre-existing len_without_is_empty and too_many_arguments lints allowed; unrestricted all-target Clippy also encounters pre-existing unwrap_used errors in publish.rs tests.
+        """
+    author "dk"
+}
+
+record docwrite.evidence.writer-text-selection-tests/1 : evidence {
+    title "Writer/model suite passed after selection and visual-line navigation changes; final 17 binary tests passed after adding manuscript Ctrl+A/Ctrl+H and inside-window edge scrolling. Real EditorApp event tests cover exact cross-paragraph selection text at 1x/2x with tab offsets, highlight pixels, IME replacement, undo/redo, Shift-click both directions, Unicode double-click, triple-click, cross-page edge drag without relayout, fullscreen reverse word drag, and focus/tab cancellation. Model tests cover forward/backward collapse across paragraphs; command tests cover visual-line Home/End and word deletion. Tests render in memory; no live desktop or system clipboard round-trip performed."
+    state verified
+    result pass
+    method command
+    observed_at git:b95a1db4a32155d986d5fd1719363b9e76d1b833
+    command "cargo test -p docwrite-model -p docwrite-app; cargo test -p docwrite-app --bin liminaldoc-writer"
+    summary """
+        Writer/model suite passed after selection and visual-line navigation changes; final 17 binary tests passed after adding manuscript Ctrl+A/Ctrl+H and inside-window edge scrolling. Real EditorApp event tests cover exact cross-paragraph selection text at 1x/2x with tab offsets, highlight pixels, IME replacement, undo/redo, Shift-click both directions, Unicode double-click, triple-click, cross-page edge drag without relayout, fullscreen reverse word drag, and focus/tab cancellation. Model tests cover forward/backward collapse across paragraphs; command tests cover visual-line Home/End and word deletion. Tests render in memory; no live desktop or system clipboard round-trip performed.
         """
     author "dk"
 }

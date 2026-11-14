@@ -2,7 +2,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use docwrite_app::{Editor, NIGHT, PAPER, PointerShape, SANZO_EARTH, SANZO_SEA, WARM, WORDPERFECT};
+use docwrite_app::{
+    Action, CursorBlink, Editor, NIGHT, PAPER, PageMargins, PointerShape, SANZO_EARTH, SANZO_SEA,
+    SettingKind, WARM, WORDPERFECT,
+};
 
 #[test]
 fn page_theme_cycles_through_the_viewer_palettes() {
@@ -242,4 +245,122 @@ fn typing_follows_the_caret_down_a_page_taller_than_the_window() {
         "caret is visible: {caret:?}"
     );
     assert!(editor.pager().scroll() > 0.0);
+}
+
+#[test]
+fn first_paragraph_starts_at_uniform_top_margin_in_small_and_fullscreen_windows() {
+    let mut editor = Editor::new_document("Uniform start");
+    editor.type_text("First paragraph\nSecond paragraph");
+    editor.move_document_start(false);
+
+    let mut small = liminalkit_raster::WindowBuffer::new(640, 480);
+    editor.paint(&mut small);
+    let small_offset = editor.caret_area().unwrap().y - f64::from(editor.toolbar_height() + 3);
+
+    for (w, h) in [(1100, 800), (1920, 1080), (2560, 1440)] {
+        let mut large = liminalkit_raster::WindowBuffer::new(w, h);
+        editor.paint(&mut large);
+        let large_offset = editor.caret_area().unwrap().y - f64::from(editor.toolbar_height() + 3);
+        assert!(
+            (large_offset - small_offset).abs() <= 2.0,
+            "expected uniform top margin at {w}x{h}: small={small_offset}, large={large_offset}"
+        );
+    }
+
+    editor.set_fullscreen(true);
+    let mut full = liminalkit_raster::WindowBuffer::new(1920, 1080);
+    editor.paint(&mut full);
+    let full_offset = editor.caret_area().unwrap().y - 3.0;
+    assert!(
+        (full_offset - small_offset).abs() <= 2.0,
+        "expected uniform top margin in WP51 fullscreen: small={small_offset}, full={full_offset}"
+    );
+}
+
+#[test]
+fn cursor_blinks_slowly_by_default_and_resets_on_typing() {
+    use std::time::Duration;
+    let mut editor = Editor::new_document("Blink");
+    assert_eq!(editor.cursor_blink(), CursorBlink::Slow);
+    assert_eq!(
+        editor.cursor_blink_interval(),
+        Some(Duration::from_millis(750))
+    );
+    assert!(editor.caret_visible());
+
+    let mut frame_on = liminalkit_raster::WindowBuffer::new(800, 600);
+    editor.paint(&mut frame_on);
+    let caret = editor.caret_area().unwrap();
+    let sample = ((caret.y as usize + 2) * 800) + caret.x as usize;
+    assert_eq!(frame_on.pixels[sample], PAPER.ink);
+
+    assert!(editor.advance_cursor_blink(Duration::from_millis(750)));
+    assert!(!editor.caret_visible());
+    let mut frame_off = liminalkit_raster::WindowBuffer::new(800, 600);
+    editor.paint(&mut frame_off);
+    assert!(
+        editor.caret_area().is_some(),
+        "IME caret area stays populated while blinked off"
+    );
+    assert_eq!(frame_off.pixels[sample], PAPER.page);
+
+    editor.type_text("a");
+    assert!(editor.caret_visible(), "typing resets the blink to visible");
+}
+
+#[test]
+fn wp51_fullscreen_button_and_settings_pane_configure_the_writer() {
+    let mut editor = Editor::new();
+    let mut frame = liminalkit_raster::WindowBuffer::new(1100, 800);
+    editor.paint(&mut frame);
+
+    let wp_btn = editor
+        .toolbar_buttons(1100)
+        .into_iter()
+        .find(|b| b.action == Action::Fullscreen)
+        .expect("WP51 toolbar button");
+    assert_eq!(wp_btn.label, "WP51");
+    editor.hover((wp_btn.x + wp_btn.w / 2) as f32, (wp_btn.y + wp_btn.h / 2) as f32);
+    editor.pointer(true);
+    editor.pointer(false);
+    assert!(editor.is_fullscreen());
+    editor.set_fullscreen(false);
+
+    let set_btn = editor
+        .toolbar_buttons(1100)
+        .into_iter()
+        .find(|b| b.action == Action::Settings)
+        .expect("Settings toolbar button");
+    editor.hover(
+        (set_btn.x + set_btn.w / 2) as f32,
+        (set_btn.y + set_btn.h / 2) as f32,
+    );
+    editor.pointer(true);
+    editor.pointer(false);
+    assert!(editor.settings_open());
+    editor.paint(&mut frame);
+
+    let click_setting = |editor: &mut Editor, kind: SettingKind| {
+        let row = editor
+            .settings_rows(1100)
+            .into_iter()
+            .find(|r| r.kind == kind)
+            .expect("setting row");
+        editor.hover((row.x + row.w / 2) as f32, (row.y + row.h / 2) as f32);
+        editor.pointer(true);
+        editor.pointer(false);
+    };
+
+    click_setting(&mut editor, SettingKind::CursorBlink);
+    assert_eq!(editor.cursor_blink(), CursorBlink::Fast);
+
+    click_setting(&mut editor, SettingKind::PageMargins);
+    assert_eq!(editor.page_margins(), PageMargins::Wide);
+
+    click_setting(&mut editor, SettingKind::Wp51Palette);
+    assert!(!editor.wp51_blue());
+
+    click_setting(&mut editor, SettingKind::Fullscreen);
+    assert!(editor.is_fullscreen());
+    assert_eq!(editor.theme(), PAPER);
 }

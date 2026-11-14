@@ -104,8 +104,14 @@ pub(crate) fn import(path: &Path) -> Result<Book, String> {
         .collect::<Vec<_>>()
         .join("\n");
     book.insert(&text).map_err(|e| e.to_string())?;
-    for (id, (_, kind)) in book.block_ids().into_iter().zip(blocks) {
+    let ids = book.block_ids();
+    for (id, (_, kind)) in ids.iter().copied().zip(blocks) {
         book.set_kind(id, kind).map_err(|e| e.to_string())?;
+    }
+    if let Some(&first) = ids.first() {
+        let _ = book.set_selection(docwrite_model::Selection::collapsed(
+            docwrite_model::Position::new(first, 0),
+        ));
     }
     Ok(book)
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use docwrite_export::{export_idml, export_markdown, export_pdf};
 use docwrite_model::{BlockKind, Book, SourceNote};
-use lege_pdf_read::{RenderSession, page_text, positioned_words};
+use exprim::{RenderSession, page_text, positioned_words};
 
 fn font() -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -185,7 +185,7 @@ fn idml_package_contains_styles_parent_pages_story_images_and_footnotes() {
 #[test]
 fn pdf_pages_are_the_typeset_pages_and_visibly_inked() {
     use docwrite_model::{Position, Selection};
-    use lege_pdf_read::{RasterPlane, RasterProduct};
+    use exprim::{RasterPlane, RasterProduct};
 
     let prose = "Reading the letters in order was like watching a clerk grow old, \
         the careful hand of the first bundles hurrying year by year.";
@@ -234,7 +234,7 @@ fn pdf_pages_are_the_typeset_pages_and_visibly_inked() {
     assert!(ink > 2_000, "page 1 renders {ink} dark pixels");
 
     // The second chapter's bookmark points at the page it opens on.
-    let outline = lege_pdf_read::extract_outline(&session);
+    let outline = exprim::extract_outline(&session);
     assert!(
         outline
             .iter()

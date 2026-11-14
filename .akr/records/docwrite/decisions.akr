@@ -153,6 +153,20 @@ record docwrite.decision.reader-reads-only/1 : decision {
     supported_by [ @docwrite.evidence.reader-reads-only/1 ]
 }
 
+record docwrite.decision.reader-writer-format-ownership/1 : decision {
+    title "Reading-oriented viewing and rich-document editing own separate formats"
+    state proposed
+    scope [
+        path "crates/docwrite-app/**",
+        path "crates/liminal-reader/**",
+        path "crates/liminaldoc/**"
+    ]
+    decision """
+        The reader owns read-only viewing, navigation, search and copying of PDF and Markdown. The writer owns editable manuscripts and import of rich word-processing sources, including DOCX, ODT and modern Apple Pages. Markdown may be read in the reader and imported for editing in the writer; its default launcher route remains unchanged by Pages support. Pages is writer-only. Import means creating a native editable copy, with explicit limits on preserved content and formatting; it does not imply source-format round-trip saves. Table cell identities and row/column relationships belong to the writer model, while layout is derived.
+        """
+    author "dk"
+}
+
 record docwrite.decision.styles-masters-templates/1 : decision {
     title "Styles, page masters and chapter templates are three separate systems"
     state proposed

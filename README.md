@@ -1,20 +1,20 @@
 # Liminaldoc
 
-Liminaldoc brings the Lege PDF reader and page-native manuscript writer into one product workspace. The `liminaldoc` entry point starts the matching backend executable for the file you open. This process boundary keeps the PDF renderer, GPU presenter, tile cache and search workers out of a writing-only session, and keeps the editor and typesetter out of a reading-only session.
+Liminaldoc brings the Lege PDF reader (`liminaldoc-reader`) and page-native manuscript writer (`liminaldoc-writer`) into one product workspace as separate executables with distinct icons. This process boundary keeps the PDF renderer, GPU presenter, tile cache and search workers out of a writing-only session, and keeps the editor and typesetter out of a reading-only session.
 
 ## Build and run
 
 ```sh
 cargo build --workspace
-cargo run -p liminaldoc -- draft.legebook
-cargo run -p liminaldoc -- paper.pdf
-cargo run -p liminaldoc -- --reader
-cargo run -p liminaldoc -- --writer
+cargo run -p liminaldoc-reader -- paper.pdf
+cargo run -p liminaldoc-reader -- notes.md
+cargo run -p liminaldoc-writer -- draft.legebook
+cargo run -p liminaldoc-writer -- export BOOK.legebook OUTPUT.pdf
 ```
 
-Build the whole workspace before running the launcher: it expects `liminaldoc-reader` and `liminaldoc-writer` beside its own executable. `liminaldoc export BOOK.legebook OUTPUT.pdf` delegates to the writer. PDF opens in the reader; `.legebook`, DOCX, ODT, Apple Pages, Markdown and text open in the writer. DjVu is reserved for the next reader backend and currently reports that it is unsupported.
+PDF and Markdown open in `liminaldoc-reader`; `.legebook`, DOCX, ODT, Apple Pages, Markdown and text open in `liminaldoc-writer`. `liminaldoc-writer export BOOK.legebook OUTPUT.pdf` exports from the command line.
 
-The reader keeps its Lege rendering, navigation, search and selection. It reads documents and does not process them. The writer keeps editable document tabs, native file dialogs, `.legebook` persistence and PDF/DOCX/Markdown/text output. Opening a PDF from the writer starts a reader window on demand. A shared-window mixed PDF/manuscript tab host is still pending; the separate backends preserve both experiences during the extraction.
+The reader keeps its Lege rendering, navigation, search and selection. It reads documents and does not process them. The writer keeps editable document tabs, native file dialogs, `.legebook` persistence and PDF/DOCX/Markdown/text output. Opening a PDF from the writer starts `liminaldoc-reader` beside its own executable on demand. A shared-window mixed PDF/manuscript tab host is still pending; the separate executables preserve both experiences and give each program its own file-association icon.
 
 ## Writing and navigation
 
