@@ -18,8 +18,8 @@ pub use conductor::{ConductorCommand, ConductorHandle, WarmHint, WarmReason};
 pub use empty::EmptyEngine;
 pub use engine::{
     CancellationFlag, CompiledArtifact, CompiledArtifacts, DocumentCompileWorker,
-    DocumentDescriptor, DocumentEngine, DocumentEngineError, DocumentRasterWorker, PageGeometry,
-    RasterPass, SemanticArtifact, TextArtifact,
+    DocumentDescriptor, DocumentEngine, DocumentEngineError, DocumentFlow, DocumentRasterWorker,
+    PageGeometry, RasterPass, SemanticArtifact, TextArtifact,
 };
 pub use features::{
     ColorMode, ContentExtent, ContentExtentSource, DocumentLink, LinkPeekRequest, LinkTarget,

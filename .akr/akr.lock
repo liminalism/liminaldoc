@@ -2,10 +2,10 @@ akr-lock 0.1
 project lege-docwrite
 
 build {
-    tool "akr 0.6.5"
+    tool "akr 0.7.0"
     grammar "0.1"
-    vocabulary "0.2"
-    source_graph "sha256:56d5a87a93a352abd8b3bab335c6ae62692bb0ef9d7d4995c0f8f6122a21b1dc"
+    vocabulary "0.3"
+    source_graph "sha256:21e86ad084a2d6349d4c6176befe3ca95b8bd457254d9cfff3b670fe03a5e2ba"
 }
 
 source ".akr/project.akr" {
@@ -14,13 +14,13 @@ source ".akr/project.akr" {
 }
 
 source ".akr/records/docwrite/decisions.akr" {
-    hash "sha256:6fd19aed29ab8921567234a2567b7d2aea22ffa70696129fce00bd256782c775"
-    records 12
+    hash "sha256:ceadbec5b7047ff3d58a9eb9b0763866a67b0eae1096bbd391335e591a3720aa"
+    records 13
 }
 
 source ".akr/records/docwrite/evidence.akr" {
-    hash "sha256:83d079191ccab49659be7e21c0a52f0c06b441eef6a2e5aa3d87bb720dede63f"
-    records 88
+    hash "sha256:2fd513fef0c1238392f4e2f99655e0851f3141969373cf6954638b80ba8c7767"
+    records 90
 }
 
 source ".akr/records/docwrite/milestones.akr" {
@@ -29,13 +29,13 @@ source ".akr/records/docwrite/milestones.akr" {
 }
 
 source ".akr/records/docwrite/observations.akr" {
-    hash "sha256:9725de2c9ca6f702fb05ecb1b14d711e4e63c6eb4e038b1ed85ebc6123e68866"
-    records 33
+    hash "sha256:0b784a53a19df464b0007fdc184c16739464701fa17c7e41d88d5b09e6627346"
+    records 35
 }
 
 source ".akr/records/docwrite/papercuts.akr" {
-    hash "sha256:d6c54a0f64a53efad0bb51a009866136c1441ee73d2aca246c88ca3ad55b324a"
-    records 51
+    hash "sha256:70c6caa6c69ba65b858524b9a1ba3280ff55ed132e695d3544555abf763cab61"
+    records 55
 }
 
 source ".akr/records/docwrite/requirements.akr" {
@@ -44,8 +44,8 @@ source ".akr/records/docwrite/requirements.akr" {
 }
 
 source ".akr/records/docwrite/work.akr" {
-    hash "sha256:d6a309f96f052baedc33661a5d348df0ed4d459a0b74e73835caad2b87b2397d"
-    records 39
+    hash "sha256:3dc81b5e07a7a56bcbcf08ceab72c7fd3681c01fd3139e2bb0dd449734a71c27"
+    records 41
 }
 
 source ".akr/records/lege/work.akr" {
@@ -74,6 +74,12 @@ resolution @docwrite.decision.persistence-bundle/1 {
     slot depends_on
     to @docwrite.req.typing-latency/1
     hash "sha256:2cf372c1652afabf76141fd6e6ed96be728653038c2237389f4fbdadc556ef47"
+}
+
+resolution @docwrite.decision.reader-markdown-reflow/1 {
+    slot depends_on
+    to @docwrite.decision.reader-markdown-parser/1
+    hash "sha256:663dac6a82b9f45090f567f8597f49c6f5e780ecf4c75a2d943e6c35de21c133"
 }
 
 resolution @docwrite.decision.text-stack/1 {
@@ -385,19 +391,19 @@ resolution @docwrite.milestone.m7-open-items/1 {
 resolution @docwrite.milestone.reader-markdown-v1/1 {
     slot depends_on
     to @docwrite.decision.reader-markdown-parser/1
-    hash "sha256:462671df0faacaaaa87f25e153e8c333ca7001b0f674c96c702f62c02d161d51"
+    hash "sha256:663dac6a82b9f45090f567f8597f49c6f5e780ecf4c75a2d943e6c35de21c133"
 }
 
 resolution @docwrite.milestone.reader-markdown-v1/2 {
     slot depends_on
     to @docwrite.decision.reader-markdown-parser/1
-    hash "sha256:462671df0faacaaaa87f25e153e8c333ca7001b0f674c96c702f62c02d161d51"
+    hash "sha256:663dac6a82b9f45090f567f8597f49c6f5e780ecf4c75a2d943e6c35de21c133"
 }
 
 resolution @docwrite.milestone.reader-markdown-v1/3 {
     slot depends_on
     to @docwrite.decision.reader-markdown-parser/1
-    hash "sha256:462671df0faacaaaa87f25e153e8c333ca7001b0f674c96c702f62c02d161d51"
+    hash "sha256:663dac6a82b9f45090f567f8597f49c6f5e780ecf4c75a2d943e6c35de21c133"
 }
 
 resolution @docwrite.observation.reader-resize-presentation/1 {
@@ -536,6 +542,12 @@ resolution @docwrite.work.m7-pdf-links/1 {
     slot part_of
     to @docwrite.milestone.m7-open-items/1
     hash "sha256:86f4b48af279b33d1d47ea24d839c64b421a7cc2211bed1ca86a16e3a7802f27"
+}
+
+resolution @docwrite.work.wpf-viewer-parity/1 {
+    slot implements
+    to @docwrite.decision.reader-markdown-reflow/1
+    hash "sha256:aa3a1cc3479b794f1a2d1b9e4c4f990b54ee86491829f0cd8167f95f319af6c8"
 }
 
 resolution @docwrite.work.writer-autosave-interval/1 {
@@ -1038,6 +1050,11 @@ seal @docwrite.evidence.selection-highlight/1 {
     hash "sha256:b3fcb5c93967bc41237825c6719e4495979006f0c14a93dd7f1b5eee11aad806"
 }
 
+seal @docwrite.evidence.shared-wheel-interpreter-tests/1 {
+    state verified
+    hash "sha256:8360886a7ec1808e9fc6981e4fde52567a9f6bb214f467bb1c50b3520d5111da"
+}
+
 seal @docwrite.evidence.template-propagates/1 {
     state verified
     hash "sha256:86ea02c1f8ad58925ba8c6748015c465c853bcb5bbf4833c73f6ad0c8ea4d257"
@@ -1051,6 +1068,11 @@ seal @docwrite.evidence.typing-trace/1 {
 seal @docwrite.evidence.window-features-2026-09-24/1 {
     state verified
     hash "sha256:30ba32c1105a18e1372561a6f7daf26162c3ebe0285a5c133239f79b209568ce"
+}
+
+seal @docwrite.evidence.wpf-viewer-parity-tests/1 {
+    state verified
+    hash "sha256:73481d2377ffd15bf28a50206300104b525c213788cf612875ceb72591e36776"
 }
 
 seal @docwrite.evidence.writer-200-page-exercise/1 {
@@ -1318,9 +1340,19 @@ seal @docwrite.observation.reader-frame-sweep-and-open-costs/1 {
     hash "sha256:24ac902c6f2887e390cb3836c3267eb83e47a5dfda0d8e45d001e939c79012fd"
 }
 
-seal @docwrite.observation.reader-open-sniffs-content-first/1 {
+seal @docwrite.observation.reader-markdown-page-inflation/1 {
     state verified
-    hash "sha256:786910fb957973b3f8bf80a5f5b44bbd1db0825387a9c1730448d361eb68f1ba"
+    hash "sha256:9d5511623112be199d7afc073a762a47b4950c226749b5fee49cfdb23330d4d5"
+}
+
+seal @docwrite.observation.reader-open-sniffs-content-first/1 {
+    state superseded
+    hash "sha256:b73be6b42e81274f9e38c0edda1dc44aebafc8cfd9d0a92d7ab8bb839ff5f481"
+}
+
+seal @docwrite.observation.reader-open-sniffs-content-first/2 {
+    state verified
+    hash "sha256:aa06e7188503cdeaef00b4d8d1387ffceeeb229051a75eaaad0449c912a5e394"
 }
 
 seal @docwrite.observation.reader-resize-presentation/1 {
@@ -1413,6 +1445,11 @@ seal @docwrite.papercut.akr-context-rejected-positional-goal-its-cli/1 {
     hash "sha256:387f09bbbba2b5ed94b590eff95b8f33560a615d65ec36438adf6f5bc6cf6e8f"
 }
 
+seal @docwrite.papercut.akr-context-rejects-decision-keys-as-goal/1 {
+    state verified
+    hash "sha256:9e665287e37e30158ed7e9c31b49c6f2384bbed9faa5a85d28c667a6fe5dbf8a"
+}
+
 seal @docwrite.papercut.akr-propose-rejected-repeated-implements/1 {
     state verified
     hash "sha256:bc99281099846358104017f3af1a23fc16571cc894fe13959dcdf933676db88c"
@@ -1421,6 +1458,11 @@ seal @docwrite.papercut.akr-propose-rejected-repeated-implements/1 {
 seal @docwrite.papercut.building-liminaldoc-from-a-fresh-checkout-fails/1 {
     state verified
     hash "sha256:00592b82d412695935e370930fd87946e45eee83c97bc40459f2a55a7ffebc26"
+}
+
+seal @docwrite.papercut.building-liminaldoc-reader-with-default/1 {
+    state verified
+    hash "sha256:7fd19ef5b51279e90158bf3aae86fbe26fc194d8c677dfc576347272754d3dc6"
 }
 
 seal @docwrite.papercut.cargo-clippy-p-docwrite-model-p-docwrite-app/1 {
@@ -1463,9 +1505,19 @@ seal @docwrite.papercut.crates-docwrite-app-tests-latency-gate-rs/1 {
     hash "sha256:511def59c8f2d5f3338c7a2e68bc25fb64e673323fc06ba599c25a6bd5ad6ae9"
 }
 
+seal @docwrite.papercut.crates-docwrite-export-tests-package-rs-looks/1 {
+    state verified
+    hash "sha256:778e62410e71263ed5eac97f4edefa358c415bc5fc867824025afe8011386093"
+}
+
 seal @docwrite.papercut.creating-writer-baseline-records-failed-because/1 {
     state verified
     hash "sha256:cbcc66313f8b440761e13c5ffaec2a21b6ffbbb7f9047ed497fe677b17bbe252"
+}
+
+seal @docwrite.papercut.editing-reader-sources-through-bash-heredocs/1 {
+    state verified
+    hash "sha256:18fe9e52623593e3c85e5eaa4b2097ac50f2da070ba3c6c7e6302fdcb394a903"
 }
 
 seal @docwrite.papercut.extracted-reader-initially-inherited-the-writer/1 {
@@ -1716,6 +1768,16 @@ seal @docwrite.work.pdf-startup-latency/1 {
 seal @docwrite.work.reader-writer-responsiveness/1 {
     state completed
     hash "sha256:d496520a1cd917155d514f2d4bb57fa4912baa6dce7994ffcfe96ab46f5d695a"
+}
+
+seal @docwrite.work.shared-wheel-interpreter/1 {
+    state completed
+    hash "sha256:3016e1a812abfa6c3d64c2ae37f21dda537dcdfe1c5603b8b58be84b90146ba2"
+}
+
+seal @docwrite.work.wpf-viewer-parity/1 {
+    state completed
+    hash "sha256:4e2f13b2358fb69f9f12f0d350e01dd8ef0cd452a79ac81430ade7d65e9dbeb6"
 }
 
 seal @docwrite.work.writer-200-page-exercise/1 {

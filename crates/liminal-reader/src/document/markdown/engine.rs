@@ -1,6 +1,11 @@
 //! A [`DocumentEngine`] for Markdown documents.
 //!
-//! `MarkdownEngine::open` parses and lays out the whole document up front:
+//! `MarkdownEngine::open_flow` parses, decodes the local images and lays out
+//! the whole document up front. The parsed blocks and decoded images are
+//! kept, so a relayout for a new window width or the other flow only shapes
+//! and paginates again.
+//!
+//! Layout is up front because
 //! Markdown has no per-page object tree to compile lazily, so `compile_page`
 //! only builds the search/selection substrate and the document-space raster
 //! payload for one laid page. Raster workers re-shape each visible line at
@@ -15,8 +20,8 @@ use cosmic_text::{Attrs, Buffer, Color, Family, Metrics, Shaping, Style, SwashCa
 
 use crate::document::engine::{
     CancellationFlag, CompiledArtifact, CompiledArtifacts, DocumentCompileWorker,
-    DocumentDescriptor, DocumentEngine, DocumentEngineError, DocumentRasterWorker, PageGeometry,
-    RasterPass, SemanticArtifact, TextArtifact,
+    DocumentDescriptor, DocumentEngine, DocumentEngineError, DocumentFlow, DocumentRasterWorker,
+    PageGeometry, RasterPass, SemanticArtifact, TextArtifact,
 };
 use crate::document::features::{
     DocumentLink, LinkTarget, OutlineNode, OutlineSource, PageStructure,
@@ -29,9 +34,13 @@ use crate::text::{
     CharacterGeometry, TextSubstrate, cluster_lines, transform_characters_to_document,
 };
 
-use super::layout::{MdInk, MdLine, MdLink, MdPage, MdSpan, layout_document};
-use super::model::parse_markdown;
-use super::theme::{MdPalette, PAGE_HEIGHT, PAGE_WIDTH, palette_for};
+use super::layout::{
+    MdFlow, MdImage, MdImages, MdInk, MdLine, MdLink, MdPage, MdSpan, layout_document_flow,
+};
+use super::model::{Block, parse_markdown};
+#[cfg(test)]
+use super::theme::PAGE_WIDTH;
+use super::theme::{MdPalette, palette_for};
 
 /// First Markdown document id. PDF ids count up from 100 and synthetic and
 /// empty engines use small constants; starting here keeps every engine's ids
@@ -59,6 +68,8 @@ pub struct MarkdownLine {
     pub size: f32,
     pub text: String,
     pub spans: Vec<MdSpan>,
+    /// An image line draws this over `x, top, width, height`.
+    pub image: Option<Arc<MdImage>>,
 }
 
 impl MarkdownPage {
@@ -83,54 +94,118 @@ pub struct MarkdownEngine {
     descriptor: DocumentDescriptor,
     pages: Arc<Vec<MdPage>>,
     source: PathBuf,
+    /// The parsed document and its decoded images, kept for relayout.
+    blocks: Arc<Vec<Block>>,
+    images: Arc<MdImages>,
+    flow: MdFlow,
 }
 
 impl MarkdownEngine {
-    /// Parse and lay out a Markdown file.
+    /// Parse and lay out a Markdown file as Letter pages.
     pub fn open(path: &Path) -> Result<Self, DocumentEngineError> {
+        Self::open_flow(path, MdFlow::Pages)
+    }
+
+    /// Parse a Markdown file, decode its local images, and lay it out in
+    /// `flow`.
+    pub fn open_flow(path: &Path, flow: MdFlow) -> Result<Self, DocumentEngineError> {
         let bytes = std::fs::read(path).map_err(|error| {
             DocumentEngineError::Engine(format!("could not read {}: {error}", path.display()))
         })?;
         let text = String::from_utf8_lossy(&bytes);
         let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
         let blocks = parse_markdown(text);
-        let pages = layout_document(&mut super::layout::MdFonts::new(), &blocks);
+        let images = super::images::load_images(&blocks, path.parent());
         let display_name = path
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("Markdown document")
             .to_owned();
-        Ok(Self::from_pages(display_name, path.to_path_buf(), pages))
+        Ok(Self::laid_out(
+            display_name,
+            path.to_path_buf(),
+            Arc::new(blocks),
+            Arc::new(images),
+            flow,
+        ))
     }
 
     /// Parse and lay out Markdown source without a file, for tests and tools.
     pub fn open_source(source_name: &str, text: &str) -> Self {
-        let blocks = parse_markdown(text);
-        let pages = layout_document(&mut super::layout::MdFonts::new(), &blocks);
-        Self::from_pages(source_name.to_owned(), PathBuf::from(source_name), pages)
+        Self::open_source_flow(source_name, text, MdFlow::Pages)
     }
 
-    fn from_pages(display_name: String, source: PathBuf, pages: Vec<MdPage>) -> Self {
+    /// [`MarkdownEngine::open_source`] in a given flow. Relative image paths
+    /// resolve against the current directory.
+    pub fn open_source_flow(source_name: &str, text: &str, flow: MdFlow) -> Self {
+        let blocks = parse_markdown(text);
+        let images = super::images::load_images(&blocks, None);
+        Self::laid_out(
+            source_name.to_owned(),
+            PathBuf::from(source_name),
+            Arc::new(blocks),
+            Arc::new(images),
+            flow,
+        )
+    }
+
+    /// The same document in another flow, reusing the parse and the images.
+    pub fn with_flow(&self, flow: MdFlow) -> Self {
+        Self::laid_out(
+            self.descriptor.display_name.clone(),
+            self.source.clone(),
+            Arc::clone(&self.blocks),
+            Arc::clone(&self.images),
+            flow,
+        )
+    }
+
+    /// The flow this engine was laid out in.
+    pub fn md_flow(&self) -> MdFlow {
+        self.flow
+    }
+
+    /// The laid pages, for tests and tools.
+    pub fn pages(&self) -> &[MdPage] {
+        &self.pages
+    }
+
+    fn laid_out(
+        display_name: String,
+        source: PathBuf,
+        blocks: Arc<Vec<Block>>,
+        images: Arc<MdImages>,
+        flow: MdFlow,
+    ) -> Self {
+        let pages =
+            layout_document_flow(&mut super::layout::MdFonts::new(), &blocks, flow, &images);
         let geometries: Vec<PageGeometry> = pages
             .iter()
-            .map(|_| PageGeometry {
+            .map(|page| PageGeometry {
                 crop: RectF {
                     x: 0.0,
                     y: 0.0,
-                    width: PAGE_WIDTH,
-                    height: PAGE_HEIGHT,
+                    width: page.width,
+                    height: page.height,
                 },
                 rotation: 0,
             })
             .collect();
         let mut anchors = HashMap::new();
+        let mut slug_counts: HashMap<String, usize> = HashMap::new();
         let mut outline = Vec::new();
         for (index, page) in pages.iter().enumerate() {
             let page_index = PageIndex(index as u32);
             for heading in &page.headings {
-                anchors
-                    .entry(heading.slug.clone())
-                    .or_insert((page_index, heading.rect));
+                let count = slug_counts.entry(heading.slug.clone()).or_insert(0);
+                if *count == 0 {
+                    anchors.insert(heading.slug.clone(), (page_index, heading.rect));
+                } else {
+                    anchors
+                        .entry(format!("{}-{}", heading.slug, *count))
+                        .or_insert((page_index, heading.rect));
+                }
+                *count += 1;
                 outline.push(OutlineNode {
                     title: Arc::from(heading.title.as_str()),
                     page: page_index,
@@ -173,6 +248,9 @@ impl MarkdownEngine {
             },
             pages: Arc::new(pages),
             source,
+            blocks,
+            images,
+            flow,
         }
     }
 }
@@ -226,9 +304,7 @@ impl std::fmt::Debug for MarkdownRasterWorker {
 struct RasterFonts {
     font_system: cosmic_text::FontSystem,
     swash: SwashCache,
-    regular: Option<String>,
-    bold: Option<String>,
-    mono: Option<String>,
+    families: crate::text::fonts::EmbeddedFamilies,
 }
 
 impl RasterFonts {
@@ -237,9 +313,7 @@ impl RasterFonts {
         Self {
             font_system,
             swash: SwashCache::new(),
-            regular: families.regular,
-            bold: families.bold,
-            mono: families.mono,
+            families,
         }
     }
 }
@@ -287,6 +361,53 @@ impl DocumentEngine for MarkdownEngine {
 
     fn source_path(&self) -> Option<&Path> {
         Some(&self.source)
+    }
+
+    fn flow(&self) -> DocumentFlow {
+        match self.flow {
+            MdFlow::Pages => DocumentFlow::Paged,
+            MdFlow::Reflow { .. } => DocumentFlow::Reflow {
+                width: self.flow.page_width(),
+            },
+        }
+    }
+
+    fn can_reflow(&self) -> bool {
+        true
+    }
+
+    fn relayout(&self, flow: DocumentFlow) -> Option<Arc<dyn DocumentEngine>> {
+        let flow = match flow {
+            DocumentFlow::Paged => MdFlow::Pages,
+            DocumentFlow::Reflow { width } => MdFlow::Reflow { width },
+        };
+        Some(Arc::new(self.with_flow(flow)))
+    }
+
+    fn reading_position(&self, page: PageIndex, fraction: f64) -> Option<f64> {
+        let laid = self.pages.get(page.0 as usize)?;
+        let fraction = fraction.clamp(0.0, 1.0);
+        Some(laid.start_position + (laid.end_position - laid.start_position) * fraction)
+    }
+
+    fn locate_reading_position(&self, position: f64) -> Option<(PageIndex, f64)> {
+        if self.pages.is_empty() {
+            return None;
+        }
+        // The last page starting at or before the position, interpolated
+        // within. Pages are in reading order, so starts never decrease.
+        let index = self
+            .pages
+            .partition_point(|page| page.start_position <= position)
+            .saturating_sub(1);
+        let page = &self.pages[index];
+        let span = page.end_position - page.start_position;
+        let fraction = if span > f64::EPSILON {
+            ((position - page.start_position) / span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some((PageIndex(index as u32), fraction))
     }
 }
 
@@ -346,6 +467,7 @@ fn compile_markdown_page(
             size: line.size,
             text: line.text.clone(),
             spans: line.spans.clone(),
+            image: line.image.clone(),
         });
     }
     let mut fills = Vec::with_capacity(laid.fills.len());
@@ -358,13 +480,17 @@ fn compile_markdown_page(
         fills,
         operation_count,
     });
+    let mut structure = PageStructure::page_box(geometry.display_box());
+    if let Some(links) = engine.descriptor.page_links.get(page.0 as usize) {
+        structure.links = Arc::clone(links);
+    }
     Ok(Arc::new(CompiledArtifacts {
         page,
         geometry,
         semantic: SemanticArtifact::Markdown(Arc::clone(&markdown)),
         compiled: CompiledArtifact::Markdown(markdown),
         text: TextArtifact::Synthetic(substrate),
-        structure: PageStructure::page_box(geometry.display_box()),
+        structure,
         lowering_degraded: false,
     }))
 }
@@ -479,6 +605,19 @@ fn raster_markdown_tile(
         if cancellation.is_cancelled() {
             return Err(DocumentEngineError::Cancelled);
         }
+        if let Some(image) = &line.image {
+            draw_image(
+                &mut pixels,
+                stride,
+                width,
+                height,
+                image,
+                line,
+                &rect,
+                scale,
+            );
+            continue;
+        }
         draw_markdown_line(
             fonts,
             &mut pixels,
@@ -546,13 +685,7 @@ fn draw_markdown_line(
             if text.is_empty() {
                 return None;
             }
-            let family = if span.mono {
-                fonts.mono.as_deref().or(fonts.regular.as_deref())
-            } else if span.bold {
-                fonts.bold.as_deref().or(fonts.regular.as_deref())
-            } else {
-                fonts.regular.as_deref()
-            };
+            let family = fonts.families.select(span.mono, span.bold, span.italic);
             let attrs = Attrs::new()
                 .family(match family {
                     Some(name) => Family::Name(name),
@@ -601,9 +734,11 @@ fn draw_markdown_line(
     let base_x = ((line.x - tile_rect.x) * scale) as f32;
     let base_y = ((line.top - tile_rect.y) * scale) as f32;
     let line_height_px = (line.height * scale) as f32;
-    for (run_top, _run_baseline, _run_height, glyphs) in &runs {
+    let v_inset = (line_height_px * 0.08).round() as i32;
+    for (run_top, run_baseline, _run_height, glyphs) in &runs {
         let origin_x = base_x.round() as i32;
         let origin_y = (base_y + run_top).round() as i32;
+        let baseline_y = (base_y + run_baseline).round() as i32;
         // Inline backgrounds first, then strike/underline resolved against
         // the device-scale glyphs, then the glyphs themselves.
         for span in &line.spans {
@@ -617,16 +752,16 @@ fn draw_markdown_line(
                     width,
                     height,
                     origin_x + x0.round() as i32,
-                    origin_y,
+                    origin_y + v_inset,
                     origin_x + x1.round() as i32,
-                    origin_y + line_height_px.round() as i32,
+                    origin_y + line_height_px.round() as i32 - v_inset,
                     bg.resolve(palette),
                 );
             }
             let color = span.color.resolve(palette);
             let thickness = scale.max(1.0).round() as i32;
             if span.strike {
-                let y = origin_y + (line_height_px * 0.55).round() as i32;
+                let y = baseline_y - (size_px * 0.28).round() as i32;
                 fill_rect_i32(
                     pixels,
                     stride,
@@ -640,7 +775,7 @@ fn draw_markdown_line(
                 );
             }
             if span.underline {
-                let y = origin_y + (line_height_px * 0.85).round() as i32;
+                let y = baseline_y + (size_px * 0.12).max(1.0).round() as i32;
                 fill_rect_i32(
                     pixels,
                     stride,
@@ -679,6 +814,79 @@ fn draw_markdown_line(
             }
         },
     );
+}
+
+/// Draw an image line scaled into its box: sampled bilinearly from the
+/// decoded pixels and blended over the paper by its alpha.
+#[allow(clippy::too_many_arguments)]
+fn draw_image(
+    pixels: &mut [u32],
+    stride: usize,
+    width: u32,
+    height: u32,
+    image: &MdImage,
+    line: &MarkdownLine,
+    tile_rect: &RectF,
+    scale: f64,
+) {
+    let left = (line.x - tile_rect.x) * scale;
+    let top = (line.top - tile_rect.y) * scale;
+    let box_width = line.width * scale;
+    let box_height = line.height * scale;
+    if box_width < 0.5 || box_height < 0.5 || image.width == 0 || image.height == 0 {
+        return;
+    }
+    let x0 = left.floor().max(0.0) as i64;
+    let y0 = top.floor().max(0.0) as i64;
+    let x1 = ((left + box_width).ceil() as i64).min(i64::from(width));
+    let y1 = ((top + box_height).ceil() as i64).min(i64::from(height));
+    let source_width = f64::from(image.width);
+    let source_height = f64::from(image.height);
+    let sample = |x: i64, y: i64| -> u32 {
+        let x = x.clamp(0, i64::from(image.width) - 1) as usize;
+        let y = y.clamp(0, i64::from(image.height) - 1) as usize;
+        image.pixels[y * image.width as usize + x]
+    };
+    for target_y in y0..y1 {
+        // Pixel centres map into source space; the edges clamp.
+        let v = ((target_y as f64 + 0.5 - top) / box_height * source_height - 0.5)
+            .clamp(0.0, source_height - 1.0);
+        let row = v.floor() as i64;
+        let fy = v - row as f64;
+        for target_x in x0..x1 {
+            let u = ((target_x as f64 + 0.5 - left) / box_width * source_width - 0.5)
+                .clamp(0.0, source_width - 1.0);
+            let column = u.floor() as i64;
+            let fx = u - column as f64;
+            let corners = [
+                (sample(column, row), (1.0 - fx) * (1.0 - fy)),
+                (sample(column + 1, row), fx * (1.0 - fy)),
+                (sample(column, row + 1), (1.0 - fx) * fy),
+                (sample(column + 1, row + 1), fx * fy),
+            ];
+            // Colour is weighted by alpha, so a transparent texel's
+            // meaningless colour never bleeds into an edge.
+            let mut alpha = 0.0;
+            let mut channels = [0.0f64; 3];
+            for (argb, weight) in corners {
+                let a = f64::from((argb >> 24) & 0xff) / 255.0 * weight;
+                alpha += a;
+                channels[0] += f64::from((argb >> 16) & 0xff) * a;
+                channels[1] += f64::from((argb >> 8) & 0xff) * a;
+                channels[2] += f64::from(argb & 0xff) * a;
+            }
+            if alpha <= 0.0 {
+                continue;
+            }
+            let pack = |value: f64| (value / alpha).round().clamp(0.0, 255.0) as u32;
+            let argb = (((alpha * 255.0).round().clamp(0.0, 255.0) as u32) << 24)
+                | (pack(channels[0]) << 16)
+                | (pack(channels[1]) << 8)
+                | pack(channels[2]);
+            let index = target_y as usize * stride + target_x as usize;
+            pixels[index] = blend_xrgb(pixels[index], argb);
+        }
+    }
 }
 
 /// Device-space x-range of a span from device-scale glyphs.
@@ -946,5 +1154,154 @@ mod tests {
             }
         }
         assert_eq!(ink, 0, "wrapped text must not spill past the margins");
+    }
+
+    #[test]
+    fn compiled_page_structure_carries_links_and_resolves_duplicate_heading_slugs() {
+        let engine = MarkdownEngine::open_source(
+            "dups.md",
+            "# Top\n\nSee [first](#notes) and [second](#notes-1).\n\n## Notes\n\nFirst.\n\n## Notes\n\nSecond.\n",
+        );
+        let (artifacts, _) = compile_first_page(&engine);
+        assert_eq!(
+            artifacts.structure.links.len(),
+            2,
+            "compiled page structure must expose links for hit testing"
+        );
+        // GitHub numbers repeated slugs: `#notes` is the first heading,
+        // `#notes-1` the second, so the two links land on different regions.
+        let regions: Vec<RectF> = artifacts
+            .structure
+            .links
+            .iter()
+            .filter_map(|link| match &link.target {
+                LinkTarget::Internal {
+                    target_region: Some(region),
+                    ..
+                } => Some(*region),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(regions.len(), 2, "both anchors must resolve internally");
+        assert_ne!(
+            regions[0], regions[1],
+            "a duplicate heading must get its own -1 anchor"
+        );
+    }
+
+    fn long_markdown() -> String {
+        let mut source = String::new();
+        for index in 0..150 {
+            source.push_str(&format!(
+                "## Part {index}\n\nParagraph {index} has words enough to wrap across a column, and then some more words after that.\n\n"
+            ));
+        }
+        source
+    }
+
+    /// A place in the document maps to the same place after a relayout into
+    /// the other flow and back, to within the block it sits in.
+    #[test]
+    fn reading_positions_survive_relayout() {
+        let paged = MarkdownEngine::open_source("long.md", &long_markdown());
+        assert!(!paged.flow().is_reflow());
+        assert!(paged.can_reflow());
+        let page = PageIndex(paged.descriptor().page_count / 2);
+        let position = paged
+            .reading_position(page, 0.5)
+            .expect("markdown has reading positions");
+
+        let reflowed = paged
+            .relayout(DocumentFlow::Reflow { width: 640.0 })
+            .expect("markdown relays out");
+        assert_eq!(reflowed.flow(), DocumentFlow::Reflow { width: 640.0 });
+        let (strip, fraction) = reflowed
+            .locate_reading_position(position)
+            .expect("position located");
+        let back = reflowed
+            .reading_position(strip, fraction)
+            .expect("strip position");
+        assert!((back - position).abs() < 1e-6, "{back} vs {position}");
+        // Strip geometry is what the viewer places: the flow's width, and
+        // heights that sum to the column with no Letter-page remnants.
+        let geometries = &reflowed.descriptor().page_geometries;
+        assert!(
+            geometries
+                .iter()
+                .all(|geometry| geometry.crop.width == 640.0)
+        );
+        assert!(
+            geometries
+                .iter()
+                .any(|geometry| geometry.crop.height != 1056.0)
+        );
+        // Same outline either way.
+        assert_eq!(
+            reflowed.descriptor().outline.len(),
+            paged.descriptor().outline.len()
+        );
+    }
+
+    #[test]
+    fn a_relaid_document_is_a_new_document() {
+        let first = MarkdownEngine::open_source("a.md", "# A\n");
+        let second = first.with_flow(MdFlow::Reflow { width: 500.0 });
+        // Caches are keyed by document id; a relayout must never reuse one.
+        assert_ne!(first.descriptor().id, second.descriptor().id);
+    }
+
+    #[test]
+    fn images_rasterize_into_their_box() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let picture = directory.path().join("red.png");
+        image::RgbaImage::from_pixel(64, 32, image::Rgba([255, 0, 0, 255]))
+            .save(&picture)
+            .expect("write png");
+        let document = directory.path().join("pic.md");
+        std::fs::write(&document, "![red](red.png)\n").expect("write markdown");
+        let engine = MarkdownEngine::open_flow(&document, MdFlow::Pages).expect("open");
+        let (artifacts, layout) = compile_first_page(&engine);
+        let placement = layout
+            .placement(PageIndex(0))
+            .expect("first page placement");
+        let demand = TileDemand {
+            page: PageIndex(0),
+            coord: crate::document::tile::TileCoord { x: 0, y: 0 },
+            page_device_rect: RectI {
+                x: 0,
+                y: 0,
+                width: 256,
+                height: 256,
+            },
+            page_document_rect: RectF {
+                x: placement.bounds.x,
+                y: placement.bounds.y,
+                width: 256.0,
+                height: 256.0,
+            },
+            distance_from_viewport: 0.0,
+            visible: true,
+            page_view_box: placement.view_box,
+            color_mode: crate::document::ColorMode::Original,
+            variant: 0,
+        };
+        let tile = engine
+            .raster_tile(
+                &artifacts,
+                ZoomBucket::ONE,
+                demand,
+                RasterPass::Final,
+                1,
+                &CancellationFlag::default(),
+            )
+            .expect("raster");
+        let red = tile
+            .pixels
+            .pixels
+            .iter()
+            .filter(|pixel| **pixel & 0x00ff_ffff == 0x00ff_0000)
+            .count();
+        // 64 x 32 at 96 dpi and zoom 1: about 2048 solid red pixels.
+        assert!((1900..=2200).contains(&red), "{red} red pixels");
     }
 }

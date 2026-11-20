@@ -2364,7 +2364,15 @@ struct Broken {
     hyphenated: bool,
 }
 
-/// Break `glyphs` into lines of `measure`, less `indent(n)` on line `n`.
+#[derive(Clone, Copy, Debug)]
+struct BreakNode {
+    glyph_index: usize,
+    hyphenated: bool,
+}
+
+/// Break `glyphs` into lines of `measure`, less `indent(n)` on line `n`,
+/// using Knuth–Plass paragraph optimization with greedy fallback for
+/// unbreakable overfull tokens.
 fn break_lines(
     text: &str,
     glyphs: &[Glyph],
@@ -2381,28 +2389,305 @@ fn break_lines(
         breaks.insert(byte, opportunity);
     }
     let mut lines = Vec::new();
-    let mut start = 0usize;
+    let mut seg_start = 0usize;
+    for (index, glyph) in glyphs.iter().enumerate() {
+        let cluster = glyph.cluster as usize;
+        if index > seg_start
+            && matches!(breaks.get(&cluster), Some(BreakOpportunity::Mandatory))
+        {
+            break_segment_knuth_plass(
+                text,
+                glyphs,
+                seg_start,
+                index,
+                measure,
+                indent,
+                &breaks,
+                hyphenate,
+                hyphenator,
+                &mut lines,
+            );
+            seg_start = index;
+        }
+    }
+    if seg_start < glyphs.len() {
+        break_segment_knuth_plass(
+            text,
+            glyphs,
+            seg_start,
+            glyphs.len(),
+            measure,
+            indent,
+            &breaks,
+            hyphenate,
+            hyphenator,
+            &mut lines,
+        );
+    }
+    lines
+}
+
+#[allow(clippy::too_many_arguments)]
+fn break_segment_knuth_plass(
+    text: &str,
+    glyphs: &[Glyph],
+    seg_start: usize,
+    seg_end: usize,
+    measure: f32,
+    indent: &dyn Fn(usize) -> f32,
+    breaks: &HashMap<usize, BreakOpportunity>,
+    hyphenate: bool,
+    hyphenator: Option<&Standard>,
+    out: &mut Vec<Broken>,
+) {
+    if seg_start >= seg_end {
+        return;
+    }
+    let first_limit = (measure - indent(out.len())).max(1.0);
+    let total_width = width_of(&glyphs[seg_start..seg_end]);
+    if natural_width(text, &glyphs[seg_start..seg_end]) <= first_limit {
+        out.push(slice_line(
+            text, glyphs, seg_start, seg_end, total_width, false,
+        ));
+        return;
+    }
+
+    let byte_start = glyphs[seg_start].cluster as usize;
+    let byte_end = glyphs
+        .get(seg_end)
+        .map_or(text.len(), |glyph| glyph.cluster as usize);
+
+    let mut nodes = Vec::with_capacity((seg_end - seg_start) / 4 + 2);
+    nodes.push(BreakNode {
+        glyph_index: seg_start,
+        hyphenated: false,
+    });
+    let mut cluster_to_glyph = HashMap::<usize, usize>::new();
+    for (index, glyph) in glyphs.iter().enumerate().take(seg_end).skip(seg_start) {
+        let cluster = glyph.cluster as usize;
+        cluster_to_glyph.entry(cluster).or_insert(index);
+        if index > seg_start
+            && matches!(
+                breaks.get(&cluster),
+                Some(BreakOpportunity::Mandatory | BreakOpportunity::Allowed)
+            )
+        {
+            nodes.push(BreakNode {
+                glyph_index: index,
+                hyphenated: false,
+            });
+        }
+    }
+    if hyphenate
+        && let Some(hyphenator) = hyphenator
+        && let Some(slice) = text.get(byte_start..byte_end)
+    {
+        let mut add_word_hyphens = |ws: usize, word: &str| {
+            if word.len() < 5 {
+                return;
+            }
+            for b in hyphenator.hyphenate(word).breaks {
+                let target = byte_start + ws + b;
+                if let Some(&idx) = cluster_to_glyph.get(&target)
+                    && idx > seg_start
+                    && idx < seg_end
+                {
+                    nodes.push(BreakNode {
+                        glyph_index: idx,
+                        hyphenated: true,
+                    });
+                }
+            }
+        };
+        let mut word_start = None;
+        for (offset, ch) in slice.char_indices() {
+            if ch.is_whitespace() {
+                if let Some(ws) = word_start.take() {
+                    add_word_hyphens(ws, &slice[ws..offset]);
+                }
+            } else if word_start.is_none() {
+                word_start = Some(offset);
+            }
+        }
+        if let Some(ws) = word_start {
+            add_word_hyphens(ws, &slice[ws..]);
+        }
+    }
+    nodes.push(BreakNode {
+        glyph_index: seg_end,
+        hyphenated: false,
+    });
+    nodes.sort_by_key(|node| (node.glyph_index, node.hyphenated));
+    nodes.dedup_by(|a, b| a.glyph_index == b.glyph_index);
+
+    let seg_len = seg_end - seg_start;
+    let mut prefix_width = Vec::with_capacity(seg_len + 1);
+    let mut prefix_spaces = Vec::with_capacity(seg_len + 1);
+    prefix_width.push(0.0_f32);
+    prefix_spaces.push(0usize);
+    let mut w_acc = 0.0_f32;
+    let mut s_acc = 0usize;
+    let mut space_advance_sum = 0.0_f32;
+    for glyph in &glyphs[seg_start..seg_end] {
+        w_acc += glyph.x_advance;
+        if is_space(text, glyph) {
+            s_acc += 1;
+            space_advance_sum += glyph.x_advance;
+        }
+        prefix_width.push(w_acc);
+        prefix_spaces.push(s_acc);
+    }
+    let em = glyphs[seg_start].em.max(1.0);
+    let space_w = if s_acc > 0 {
+        (space_advance_sum / s_acc as f32).max(1.0)
+    } else {
+        (em * 0.28).max(1.0)
+    };
+
+    let n = nodes.len();
+    let mut trimmed_end = Vec::with_capacity(n);
+    for node in &nodes {
+        let mut g = node.glyph_index;
+        while g > seg_start && is_space(text, &glyphs[g - 1]) {
+            g -= 1;
+        }
+        trimmed_end.push(g);
+    }
+
+    let mut best_cost = vec![f64::INFINITY; n];
+    let mut best_prev = vec![0usize; n];
+    let mut best_lines = vec![0usize; n];
+    let mut best_fitness = vec![1u8; n];
+    best_cost[0] = 0.0;
+
+    let base_line = out.len();
+    for i in 0..n - 1 {
+        if !best_cost[i].is_finite() {
+            continue;
+        }
+        let line_idx = base_line + best_lines[i];
+        let limit = (measure - indent(line_idx)).max(1.0);
+        let start_g = nodes[i].glyph_index;
+        for j in (i + 1)..n {
+            let trim_g = trimmed_end[j].max(start_g);
+            let raw_w = prefix_width[trim_g - seg_start] - prefix_width[start_g - seg_start];
+            if raw_w > limit {
+                break;
+            }
+            let spaces = prefix_spaces[trim_g - seg_start] - prefix_spaces[start_g - seg_start];
+            let hyphen_extra = if nodes[j].hyphenated {
+                space_w * 0.8
+            } else {
+                0.0
+            };
+            let effective_w = (raw_w + hyphen_extra).min(limit);
+            let slack = (limit - effective_w).max(0.0);
+            let is_last = j == n - 1;
+            let (badness, fitness) = if is_last {
+                let runt = if i > 0 && raw_w < limit * 0.12 && spaces == 0 {
+                    15.0
+                } else {
+                    0.0
+                };
+                (runt, 1u8)
+            } else if spaces == 0 {
+                (10_000.0 + f64::from(slack) * 100.0, 3u8)
+            } else {
+                let each = slack / spaces as f32;
+                let normal_stretch = (space_w * 0.5).max(0.5);
+                let ratio = f64::from(each / normal_stretch);
+                let mut b = (ratio * ratio * ratio * 100.0).min(1e6);
+                if each > em * 2.0 {
+                    b += 50_000.0;
+                }
+                let fit = if ratio < 0.5 {
+                    0
+                } else if ratio < 1.0 {
+                    1
+                } else if ratio < 2.0 {
+                    2
+                } else {
+                    3
+                };
+                (b, fit)
+            };
+            let penalty = if nodes[j].hyphenated { 50.0 } else { 0.0 };
+            let line_demerits = (1.0 + badness + penalty).powi(2);
+            let double_hyphen = if nodes[i].hyphenated && nodes[j].hyphenated {
+                3_000.0
+            } else {
+                0.0
+            };
+            let fitness_demerits =
+                if i > 0 && !is_last && fitness.abs_diff(best_fitness[i]) > 1 {
+                    100.0
+                } else {
+                    0.0
+                };
+            let total = best_cost[i] + line_demerits + double_hyphen + fitness_demerits;
+            if total < best_cost[j] {
+                best_cost[j] = total;
+                best_prev[j] = i;
+                best_lines[j] = best_lines[i] + 1;
+                best_fitness[j] = fitness;
+            }
+        }
+    }
+
+    if !best_cost[n - 1].is_finite() {
+        break_segment_greedy(
+            text, glyphs, seg_start, seg_end, measure, indent, breaks, hyphenate, hyphenator, out,
+        );
+        return;
+    }
+
+    let mut path = Vec::with_capacity(best_lines[n - 1]);
+    let mut cur = n - 1;
+    while cur > 0 {
+        let prev = best_prev[cur];
+        path.push((nodes[prev].glyph_index, nodes[cur].glyph_index, nodes[cur].hyphenated));
+        cur = prev;
+    }
+    path.reverse();
+    for (start, end, hyphen) in path {
+        out.push(slice_line(
+            text,
+            glyphs,
+            start,
+            end,
+            width_of(&glyphs[start..end]),
+            hyphen,
+        ));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn break_segment_greedy(
+    text: &str,
+    glyphs: &[Glyph],
+    seg_start: usize,
+    seg_end: usize,
+    measure: f32,
+    indent: &dyn Fn(usize) -> f32,
+    breaks: &HashMap<usize, BreakOpportunity>,
+    hyphenate: bool,
+    hyphenator: Option<&Standard>,
+    lines: &mut Vec<Broken>,
+) {
+    let mut start = seg_start;
     let mut width = 0.0;
     let mut last_break: Option<usize> = None;
-    let mut limit = (measure - indent(0)).max(1.0);
-    for (index, glyph) in glyphs.iter().enumerate() {
+    let mut limit = (measure - indent(lines.len())).max(1.0);
+    for (index, glyph) in glyphs.iter().enumerate().take(seg_end).skip(seg_start) {
         let cluster = glyph.cluster as usize;
         if index > start
             && let Some(opportunity) = breaks.get(&cluster)
-        {
-            if matches!(
+            && matches!(
                 opportunity,
                 BreakOpportunity::Mandatory | BreakOpportunity::Allowed
-            ) {
-                last_break = Some(index);
-            }
-            if matches!(opportunity, BreakOpportunity::Mandatory) {
-                lines.push(slice_line(text, glyphs, start, index, width, false));
-                start = index;
-                width = 0.0;
-                last_break = None;
-                limit = (measure - indent(lines.len())).max(1.0);
-            }
+            )
+        {
+            last_break = Some(index);
         }
         if width + glyph.x_advance > limit && index > start {
             let (at, hyphen) = if let Some(at) = last_break.filter(|at| *at > start) {
@@ -2429,10 +2714,9 @@ fn break_lines(
         }
         width += glyph.x_advance;
     }
-    if start < glyphs.len() {
-        lines.push(slice_line(text, glyphs, start, glyphs.len(), width, false));
+    if start < seg_end {
+        lines.push(slice_line(text, glyphs, start, seg_end, width, false));
     }
-    lines
 }
 
 /// Width of a line's glyphs without the spaces it ends on.
@@ -2718,5 +3002,71 @@ mod page_decision_tests {
                 "built {built} recto {recto} at_end {at_end}"
             );
         }
+    }
+
+    #[test]
+    fn knuth_plass_balances_interior_line_slack_better_than_greedy() {
+        use super::{
+            BreakOpportunity, Glyph, break_lines, break_segment_greedy, linebreaks, natural_width,
+        };
+        use std::collections::HashMap;
+
+        // Construct a paragraph where greedy fills line 0 tightly, leaving line 1
+        // with one short word and a huge unbreakable word that drops to line 2,
+        // whereas Knuth-Plass breaks line 0 one word earlier so lines 0 and 1 share
+        // the slack evenly.
+        let text = "aa bb cc dd ee superlongword tail";
+        let glyphs: Vec<Glyph> = text
+            .char_indices()
+            .map(|(byte, ch)| Glyph {
+                id: u16::from(ch as u8),
+                cluster: byte as u32,
+                x_advance: 10.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                em: 12.0,
+                face: 0,
+            })
+            .collect();
+        // Measure is 150.0:
+        // "aa bb cc dd ee" = 14 chars = 140.0 (fits on line 0 in greedy!)
+        // Next is "superlongword" (13 chars = 130.0):
+        // In greedy:
+        //   Line 0: "aa bb cc dd ee" (width 140, slack 10)
+        //   Line 1: "superlongword" (width 130, 0 spaces -> huge badness!)
+        //   Line 2: "tail"
+        // In Knuth-Plass:
+        //   Line 0: "aa bb cc dd" (width 110, slack 40 over 3 spaces)
+        //   Line 1: "ee superlongword" -> wait: 2 + 1 + 13 = 16 chars = 160 > 150.
+        // Let's make measure = 165.0:
+        //   "aa bb cc dd ee" = 140 <= 165 (greedy takes it for line 0!)
+        //   Then greedy has "superlongword" (130) + " tail" (50) = 180 > 165, so greedy line 1 is just "superlongword" (0 spaces, slack 35)!
+        //   Whereas Knuth-Plass puts "aa bb cc dd" on line 0 (110, 3 spaces) and "ee superlongword" on line 1 (160 <= 165, 1 space, slack 5)!
+        let measure = 165.0;
+        let mut breaks = HashMap::<usize, BreakOpportunity>::new();
+        for (byte, opportunity) in linebreaks(text) {
+            breaks.insert(byte, opportunity);
+        }
+        let mut greedy = Vec::new();
+        break_segment_greedy(
+            text,
+            &glyphs,
+            0,
+            glyphs.len(),
+            measure,
+            &|_| 0.0,
+            &breaks,
+            false,
+            None,
+            &mut greedy,
+        );
+        let kp = break_lines(text, &glyphs, measure, &|_| 0.0, false, None);
+        assert_eq!(greedy[0].text, "aa bb cc dd ee");
+        assert_eq!(greedy[1].text, "superlongword");
+        assert_eq!(kp[0].text, "aa bb cc dd");
+        assert_eq!(kp[1].text, "ee superlongword");
+        let greedy_line1_slack = measure - natural_width(text, &greedy[1].glyphs);
+        let kp_line1_slack = measure - natural_width(text, &kp[1].glyphs);
+        assert!(kp_line1_slack < greedy_line1_slack);
     }
 }

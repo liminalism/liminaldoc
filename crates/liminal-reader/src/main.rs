@@ -38,6 +38,35 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{USAGE}");
             return Ok(());
         }
+        Ok(config)
+            if matches!(
+                config.mode,
+                LaunchMode::RegisterAssociations | LaunchMode::UnregisterAssociations
+            ) =>
+        {
+            let outcome = if config.mode == LaunchMode::RegisterAssociations {
+                liminaldoc_reader::associations::register()
+            } else {
+                liminaldoc_reader::associations::unregister()
+            };
+            // Run from Explorer or a shortcut there is no console, so the
+            // answer is shown in a dialog as well as printed.
+            match outcome {
+                Ok(message) => {
+                    println!("{message}");
+                    let _ = rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Info)
+                        .set_title("Liminaldoc")
+                        .set_description(&message)
+                        .show();
+                    return Ok(());
+                }
+                Err(error) => {
+                    report_startup_error(&error);
+                    std::process::exit(1);
+                }
+            }
+        }
         Ok(config) => config,
         Err(error) => {
             report_startup_error(&format!("{error}\n\n{USAGE}"));
@@ -62,7 +91,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         LaunchMode::Pdf(path) | LaunchMode::Markdown(path) => {
             (Arc::new(EmptyEngine::new()), Some(path))
         }
-        LaunchMode::Empty | LaunchMode::Help => (Arc::new(EmptyEngine::new()), None),
+        LaunchMode::Empty
+        | LaunchMode::Help
+        | LaunchMode::RegisterAssociations
+        | LaunchMode::UnregisterAssociations => (Arc::new(EmptyEngine::new()), None),
     };
     let mut app = ViewerApp::new_with_presenter(engine, updates, config.presenter)?;
     app.trace_document_load(load_started);

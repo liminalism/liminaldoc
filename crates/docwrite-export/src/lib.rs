@@ -1,14 +1,32 @@
-//! PDF, Markdown and IDML export, plus preflight.
+//! PDF, Markdown, DOCX, IDML, Typst and LaTeX export, plus publication
+//! snapshots, export validation and preflight.
 
+mod docx;
 mod idml;
+mod latex;
 mod markdown;
 mod pdf;
 mod preflight;
+mod snapshot;
+mod typst;
+mod validation;
 
-pub use idml::export_idml;
-pub use markdown::export_markdown;
+pub use docx::{export_docx, export_docx_snapshot};
+pub use idml::{IdmlInspection, export_idml, export_idml_snapshot, validate_idml_package};
+pub use latex::{LatexProject, export_latex_project, export_latex_snapshot, latex_escape};
+pub use markdown::{export_markdown, export_markdown_snapshot};
 pub use pdf::{PdfExport, export_pdf, export_pdf_family};
 pub use preflight::{AssetFacts, PreflightReport, preflight};
+pub use snapshot::{
+    PublicationSnapshot, PublishedBlock, PublishedChapter, PublishedItem, PublishedNote,
+    PublishedPart, PublishedTable, PublishedTableCell, SemanticStyle, SourceAnchor,
+    chapter_file_stem, sanitize_bib_key,
+};
+pub use typst::{TypstProject, export_typst_project, export_typst_snapshot};
+pub use validation::{
+    ExportDestination, ExportIssue, ExportSeverity, ExportValidationReport, validate_export,
+    validate_snapshot,
+};
 
 use docwrite_model::{BlockKind, Book};
 
@@ -35,61 +53,24 @@ pub struct ExportBlock {
 
 /// Every block of the book, chapter titles included, in reading order.
 pub fn blocks_of(book: &Book) -> Vec<ExportBlock> {
-    let mut out = Vec::new();
-    for part in book.parts() {
-        for chapter in part.chapters() {
-            let titled = chapter
-                .sections()
-                .iter()
-                .flat_map(|section| section.blocks())
-                .next()
-                .is_some_and(|block| matches!(block.kind(), BlockKind::ChapterTitle));
-            let show_title = book
-                .chapter_templates()
-                .iter()
-                .find(|template| template.name == chapter.template())
-                .is_some_and(|template| template.show_title);
-            if show_title && !titled && !chapter.title().is_empty() {
-                // The title is chapter metadata. It heads the chapter in an
-                // export exactly when the template sets it on the opener page.
-                out.push(ExportBlock {
-                    kind: "heading".into(),
-                    text: chapter.title().to_string(),
-                    bold: false,
-                    italic: false,
-                    link: None,
-                    note: None,
-                    chapter: chapter.title().to_string(),
-                    runs: Vec::new(),
-                });
-            }
-            for section in chapter.sections() {
-                for block in section.blocks() {
-                    let bold = block.runs().iter().any(|run| run.marks.bold);
-                    let italic = block.runs().iter().any(|run| run.marks.italic);
-                    let link = block.runs().iter().find_map(|run| run.marks.link.clone());
-                    out.push(ExportBlock {
-                        kind: match block.kind() {
-                            BlockKind::ChapterTitle => "heading".into(),
-                            BlockKind::Subhead => "heading".into(),
-                            BlockKind::BlockQuote => "quote".into(),
-                            BlockKind::Image { .. } => "image".into(),
-                            BlockKind::Caption => "caption".into(),
-                            _ => "paragraph".into(),
-                        },
-                        text: block.text(),
-                        bold,
-                        italic,
-                        link,
-                        note: block
-                            .note()
-                            .and_then(|id| book.note(id).ok().map(|note| note.text())),
-                        chapter: chapter.title().to_string(),
-                        runs: block.runs().to_vec(),
-                    });
-                }
-            }
-        }
-    }
-    out
+    let snapshot = PublicationSnapshot::from_book(book);
+    snapshot
+        .blocks()
+        .map(|block| ExportBlock {
+            kind: match block.kind {
+                BlockKind::ChapterTitle | BlockKind::Subhead => "heading".into(),
+                BlockKind::BlockQuote => "quote".into(),
+                BlockKind::Image { .. } => "image".into(),
+                BlockKind::Caption => "caption".into(),
+                _ => "paragraph".into(),
+            },
+            text: block.text.clone(),
+            bold: block.has_bold(),
+            italic: block.has_italic(),
+            link: block.first_link().map(str::to_owned),
+            note: block.note.as_ref().map(|note| note.text.clone()),
+            chapter: block.chapter_title.clone(),
+            runs: block.runs.clone(),
+        })
+        .collect()
 }

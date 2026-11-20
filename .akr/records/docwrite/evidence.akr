@@ -929,6 +929,19 @@ record docwrite.evidence.selection-highlight/1 : evidence {
         """
 }
 
+record docwrite.evidence.shared-wheel-interpreter-tests/1 : evidence {
+    title "Wheel interpreter in writer and reader: scroll tests pass; four unrelated reader tests fail for missing PDF fixtures; neither app has been scrolled by hand"
+    state verified
+    result pass
+    method command
+    observed_at git:b4e0a17883414b14e323a732c7752cfdacf9b60d
+    command "cargo test -p docwrite-app && cargo test -p liminaldoc-reader"
+    summary """
+        Windows 11, uncommitted tree. docwrite-app: 110 tests passed, 0 failed, including the existing wheel/gesture/scrollbar, navigation and latency-gate tests unchanged, and four new ones (forty 3/120 deltas equal one notch of 0.1 page; a fast roll goes no further per notch than a slow one; the wheel leaves the caret alone and painting does not pull the view back; Ctrl+wheel does not scroll). liminaldoc-reader: lib 132 passed with 1 ignored, including five new wheel tests (a notch equals the wheel distance setting; a roll at 20 ms goes more than twice as far as one at 400 ms; a jump ends the roll; pixel deltas pass through; the outline moves three rows a notch and three rows for forty small touchpad deltas). tests/architecture.rs: 31 passed, 4 failed, all four opening PDF fixtures under ../../../Lege-ecosystem which does not exist on this machine. NOT done: neither application was run and scrolled; tile responsiveness under an accelerated roll, selection and reading anchors were not observed.
+        """
+    author "dk"
+}
+
 record docwrite.evidence.template-propagates/1 : evidence {
     title "Changing the chapter template opener from Chapter to Lesson changed all ten chapter openers, and reopening restored the template."
     state verified
@@ -970,6 +983,19 @@ record docwrite.evidence.window-features-2026-09-24/1 : evidence {
         Bibliography and Index sections. Views were also checked in offscreen PNG
         snapshots. Not covered: an interactive session in the window by a person.
         """
+}
+
+record docwrite.evidence.wpf-viewer-parity-tests/1 : evidence {
+    title "Reflow, images, relayout, associations and settings: tests pass; four reader architecture tests fail only for missing PDF fixtures; nothing exercised by hand"
+    state verified
+    result pass
+    method command
+    observed_at git:b4e0a17883414b14e323a732c7752cfdacf9b60d
+    command "cargo test --workspace; cargo test -p liminaldoc-reader; cargo clippy -p liminaldoc-reader --all-targets"
+    summary """
+        Working tree atop b4e0a17, Windows: 148 reader library tests pass (new: seamless reflow strips never cutting a line, narrower window wraps into more lines, reading positions rise through both flows, relayout keeps position to 1e-6, images own a line and shrink to measure and page height, PNG decode caps at 1600 px, image raster fills its box, viewer follows resize and zoom keeping place within half a block and back to Letter pages, superseded relayout dropped, movement settings kept across opens, settings round-trip markdown-reflow and default it on for old files). Workspace writer/export/model/typeset suites all pass. The same four architecture tests fail as before because their PDF fixtures live in an absent Lege-ecosystem checkout. Clippy: no new warnings. Linux association code type-checked standalone for x86_64-linux-android. Not run: a GUI session, --register-associations against the real registry, xdg-mime.
+        """
+    author "dk"
 }
 
 record docwrite.evidence.writer-200-page-exercise/1 : evidence {

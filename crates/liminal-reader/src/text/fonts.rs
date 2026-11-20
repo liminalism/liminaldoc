@@ -32,8 +32,45 @@ pub struct EmbeddedFamilies {
     /// *separate family* rather than a heavy weight within the regular
     /// family, so a weight request on the regular family never reaches it.
     pub bold: Option<String>,
+    /// Helvetica-equivalent oblique face.
+    pub italic: Option<String>,
+    /// Helvetica-equivalent bold oblique face.
+    pub bold_italic: Option<String>,
     /// Courier-equivalent monospace face.
     pub mono: Option<String>,
+    /// Courier-equivalent bold monospace face.
+    pub mono_bold: Option<String>,
+    /// Courier-equivalent oblique monospace face.
+    pub mono_italic: Option<String>,
+    /// Courier-equivalent bold oblique monospace face.
+    pub mono_bold_italic: Option<String>,
+}
+
+impl EmbeddedFamilies {
+    /// Pick the registered embedded family for the requested style tuple,
+    /// falling back to the closest registered face in the same family group.
+    pub fn select(&self, mono: bool, bold: bool, italic: bool) -> Option<&str> {
+        let primary = match (mono, bold, italic) {
+            (true, true, true) => self
+                .mono_bold_italic
+                .as_deref()
+                .or(self.mono_bold.as_deref())
+                .or(self.mono_italic.as_deref())
+                .or(self.mono.as_deref()),
+            (true, true, false) => self.mono_bold.as_deref().or(self.mono.as_deref()),
+            (true, false, true) => self.mono_italic.as_deref().or(self.mono.as_deref()),
+            (true, false, false) => self.mono.as_deref(),
+            (false, true, true) => self
+                .bold_italic
+                .as_deref()
+                .or(self.bold.as_deref())
+                .or(self.italic.as_deref()),
+            (false, true, false) => self.bold.as_deref(),
+            (false, false, true) => self.italic.as_deref(),
+            (false, false, false) => self.regular.as_deref(),
+        };
+        primary.or(self.regular.as_deref())
+    }
 }
 
 struct SharedDatabase {
@@ -50,7 +87,18 @@ fn shared() -> &'static SharedDatabase {
         let families = EmbeddedFamilies {
             regular: register_embedded_family(&mut font_system, StandardFont::Helvetica),
             bold: register_embedded_family(&mut font_system, StandardFont::HelveticaBold),
+            italic: register_embedded_family(&mut font_system, StandardFont::HelveticaOblique),
+            bold_italic: register_embedded_family(
+                &mut font_system,
+                StandardFont::HelveticaBoldOblique,
+            ),
             mono: register_embedded_family(&mut font_system, StandardFont::Courier),
+            mono_bold: register_embedded_family(&mut font_system, StandardFont::CourierBold),
+            mono_italic: register_embedded_family(&mut font_system, StandardFont::CourierOblique),
+            mono_bold_italic: register_embedded_family(
+                &mut font_system,
+                StandardFont::CourierBoldOblique,
+            ),
         };
         let (locale, db) = font_system.into_locale_and_db();
         SharedDatabase {

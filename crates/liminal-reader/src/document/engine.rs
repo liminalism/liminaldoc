@@ -351,6 +351,51 @@ pub trait DocumentEngine: Send + Sync + std::fmt::Debug {
     fn source_path(&self) -> Option<&Path> {
         None
     }
+
+    /// How this engine's pages are arranged.
+    fn flow(&self) -> DocumentFlow {
+        DocumentFlow::Paged
+    }
+
+    /// Whether [`DocumentEngine::relayout`] can lay this document out again
+    /// in another flow. Fixed-layout formats (PDF) cannot.
+    fn can_reflow(&self) -> bool {
+        false
+    }
+
+    /// The same document laid out again in `flow`, as a new engine with its
+    /// own id. Called off the UI thread: it may take as long as an open.
+    fn relayout(&self, _flow: DocumentFlow) -> Option<Arc<dyn DocumentEngine>> {
+        None
+    }
+
+    /// A flow-independent reading position for the point `fraction` of the
+    /// way down `page`, which [`DocumentEngine::locate_reading_position`] on
+    /// any relayout of this document maps back to a page.
+    fn reading_position(&self, _page: PageIndex, _fraction: f64) -> Option<f64> {
+        None
+    }
+
+    /// The page, and the fraction of the way down it, at `position`.
+    fn locate_reading_position(&self, _position: f64) -> Option<(PageIndex, f64)> {
+        None
+    }
+}
+
+/// How a document's pages are arranged on the canvas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DocumentFlow {
+    /// Fixed pages separated by gaps: PDFs, and Markdown as Letter pages.
+    Paged,
+    /// One column `width` document units wide, served as strips the viewer
+    /// places edge to edge with no gap, margin or border between them.
+    Reflow { width: f64 },
+}
+
+impl DocumentFlow {
+    pub fn is_reflow(self) -> bool {
+        matches!(self, Self::Reflow { .. })
+    }
 }
 
 #[cfg(test)]

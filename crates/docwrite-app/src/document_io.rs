@@ -4,12 +4,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use docwrite_model::{Align, BlockKind, Book, RunMarks};
-use docx_rust::DocxFile;
-use docx_rust::document::{BodyContent, ParagraphContent, RunContent};
+use docwrite_model::{BlockKind, Book, RunMarks};
 use quick_xml::Reader;
 use quick_xml::escape::unescape;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
 const MAX_IMPORT_BYTES: u64 = 32 * 1024 * 1024;
@@ -126,141 +124,179 @@ fn docx_paragraphs(path: &Path) -> Result<Vec<Paragraph>, String> {
     if std::fs::metadata(path).map_err(io_error)?.len() > MAX_IMPORT_BYTES {
         return Err("DOCX package exceeds the 32 MiB import limit".into());
     }
-    let file = DocxFile::from_file(path).map_err(|err| err.to_string())?;
-    let docx = file.parse().map_err(|err| err.to_string())?;
+    let file = File::open(path).map_err(io_error)?;
+    let mut archive = ZipArchive::new(file).map_err(|err| err.to_string())?;
+    let xml = archive
+        .by_name("word/document.xml")
+        .map_err(|_| format!("{} is missing word/document.xml", path.display()))?;
+    let xml = read_limited(xml)?;
+    docx_xml_paragraphs(&xml)
+}
+
+fn attr_value(tag: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+    tag.attributes().flatten().find_map(|attr| {
+        (local_name(attr.key.as_ref()) == name)
+            .then(|| String::from_utf8_lossy(&attr.value).into_owned())
+    })
+}
+
+fn toggle_attr_enabled(tag: &BytesStart<'_>) -> bool {
+    match attr_value(tag, b"val") {
+        Some(val) => !matches!(val.to_ascii_lowercase().as_str(), "false" | "0" | "off"),
+        None => true,
+    }
+}
+
+/// Parse a WordprocessingML `word/document.xml` stream into paragraphs and styled spans.
+fn docx_xml_paragraphs(xml: &str) -> Result<Vec<Paragraph>, String> {
+    #[derive(Default)]
+    struct RunState {
+        bold: bool,
+        italic: bool,
+        in_rpr: bool,
+        in_t: bool,
+        text: String,
+    }
+
+    let mut reader = Reader::from_str(xml);
     let mut paragraphs = Vec::new();
-    for content in &docx.document.body.content {
-        if let BodyContent::Paragraph(paragraph) = content {
-            let heading = paragraph
-                .property
-                .as_ref()
-                .and_then(|property| property.style_id.as_ref())
-                .is_some_and(|style| style.value.to_ascii_lowercase().starts_with("heading"));
-            paragraphs.push(Paragraph {
-                spans: docx_spans(paragraph),
-                heading,
-            });
+    let mut current_para: Option<Paragraph> = None;
+    let mut current_run: Option<RunState> = None;
+
+    let apply_tag = |tag: &BytesStart<'_>,
+                     is_start: bool,
+                     para: &mut Option<Paragraph>,
+                     run: &mut Option<RunState>| {
+        let qname = tag.name();
+        let name = local_name(qname.as_ref());
+        match name {
+            b"p" if is_start && para.is_none() => {
+                *para = Some(Paragraph {
+                    spans: Vec::new(),
+                    heading: false,
+                });
+            }
+            b"pStyle" => {
+                if let Some(p) = para
+                    && let Some(val) = attr_value(tag, b"val")
+                {
+                    let lower = val.to_ascii_lowercase();
+                    if lower.starts_with("heading") || lower == "subhead" {
+                        p.heading = true;
+                    }
+                }
+            }
+            b"r" if is_start && para.is_some() => {
+                *run = Some(RunState::default());
+            }
+            b"rPr" if is_start => {
+                if let Some(r) = run {
+                    r.in_rpr = true;
+                }
+            }
+            b"b" => {
+                if let Some(r) = run
+                    && r.in_rpr
+                {
+                    r.bold = toggle_attr_enabled(tag);
+                }
+            }
+            b"i" => {
+                if let Some(r) = run
+                    && r.in_rpr
+                {
+                    r.italic = toggle_attr_enabled(tag);
+                }
+            }
+            b"t" if is_start => {
+                if let Some(r) = run {
+                    r.in_t = true;
+                }
+            }
+            _ => {}
+        }
+    };
+
+    loop {
+        match reader.read_event().map_err(|err| err.to_string())? {
+            Event::Start(tag) => {
+                apply_tag(&tag, true, &mut current_para, &mut current_run);
+            }
+            Event::Empty(tag) => {
+                apply_tag(&tag, false, &mut current_para, &mut current_run);
+            }
+            Event::Text(text) => {
+                if let Some(r) = &mut current_run
+                    && r.in_t
+                {
+                    let decoded = text.decode().map_err(|err| err.to_string())?;
+                    r.text
+                        .push_str(&unescape(&decoded).map_err(|err| err.to_string())?);
+                }
+            }
+            Event::GeneralRef(reference) => {
+                if let Some(r) = &mut current_run
+                    && r.in_t
+                {
+                    let entity =
+                        format!("&{};", reference.decode().map_err(|err| err.to_string())?);
+                    r.text
+                        .push_str(&unescape(&entity).map_err(|err| err.to_string())?);
+                }
+            }
+            Event::CData(text) => {
+                if let Some(r) = &mut current_run
+                    && r.in_t
+                {
+                    r.text
+                        .push_str(&text.decode().map_err(|err| err.to_string())?);
+                }
+            }
+            Event::End(tag) => match local_name(tag.name().as_ref()) {
+                b"t" => {
+                    if let Some(r) = &mut current_run {
+                        r.in_t = false;
+                    }
+                }
+                b"rPr" => {
+                    if let Some(r) = &mut current_run {
+                        r.in_rpr = false;
+                    }
+                }
+                b"r" => {
+                    if let (Some(p), Some(r)) = (&mut current_para, current_run.take())
+                        && !r.text.is_empty()
+                    {
+                        p.spans.push(Span {
+                            text: r.text,
+                            bold: r.bold,
+                            italic: r.italic,
+                        });
+                    }
+                }
+                b"p" => {
+                    if let Some(mut p) = current_para.take() {
+                        if p.spans.is_empty() {
+                            p.spans.push(Span {
+                                text: String::new(),
+                                bold: false,
+                                italic: false,
+                            });
+                        }
+                        paragraphs.push(p);
+                    }
+                }
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
         }
     }
     Ok(paragraphs)
 }
 
-/// A paragraph's runs as styled spans: bold and italic survive the import.
-/// Breaks and tabs are dropped, as `paragraph.text()` drops them.
-fn docx_spans(paragraph: &docx_rust::document::Paragraph) -> Vec<Span> {
-    use docx_rust::document::Run;
-    use docx_rust::document::Text;
-
-    let run_spans = |run: &Run| -> Vec<Span> {
-        let bold = run
-            .property
-            .as_ref()
-            .and_then(|property| property.bold.as_ref())
-            .is_some_and(|bold| bold.value != Some(false));
-        let italic = run
-            .property
-            .as_ref()
-            .and_then(|property| property.italics.as_ref())
-            .is_some_and(|italics| italics.value != Some(false));
-        run.content
-            .iter()
-            .filter_map(|content| match content {
-                RunContent::Text(Text { text, .. }) => Some(Span {
-                    text: text.to_string(),
-                    bold,
-                    italic,
-                }),
-                _ => None,
-            })
-            .collect()
-    };
-    let mut spans = Vec::new();
-    for content in &paragraph.content {
-        match content {
-            ParagraphContent::Run(run) => spans.extend(run_spans(run)),
-            ParagraphContent::Link(link) => {
-                if let Some(run) = link.content.as_ref() {
-                    spans.extend(run_spans(run));
-                }
-            }
-            _ => {}
-        }
-    }
-    if spans.is_empty() {
-        spans.push(Span {
-            text: String::new(),
-            bold: false,
-            italic: false,
-        });
-    }
-    spans
-}
-
 pub(crate) fn export_docx(book: &Book, path: &Path) -> Result<(), String> {
-    use docx_rust::document::{Paragraph as DocxParagraph, Run as DocxRun};
-    use docx_rust::formatting::{
-        Bold, CharacterProperty, Italics, Justification, JustificationVal, ParagraphProperty,
-        ParagraphStyleId,
-    };
-
-    let justification = |align: Align| {
-        Justification::from(match align {
-            Align::Left => JustificationVal::Left,
-            Align::Justify => JustificationVal::Both,
-            Align::Center => JustificationVal::Center,
-            Align::Right => JustificationVal::Right,
-        })
-    };
-    let mut docx = docx_rust::Docx::default();
-    for part in book.parts() {
-        for chapter in part.chapters() {
-            if !chapter.title().is_empty() {
-                let mut heading = DocxParagraph::default().push_text(chapter.title().to_string());
-                heading.property = Some(ParagraphProperty {
-                    style_id: Some(ParagraphStyleId::from("Heading1")),
-                    ..Default::default()
-                });
-                docx.document.push(heading);
-            }
-            for section in chapter.sections() {
-                for block in section.blocks() {
-                    let mut paragraph = DocxParagraph::default();
-                    let chars: Vec<char> = block.text().chars().collect();
-                    if block.runs().is_empty() {
-                        paragraph = paragraph.push_text(block.text());
-                    } else {
-                        for run in block.runs() {
-                            let piece: String = chars
-                                .get(run.start..run.end.min(chars.len()))
-                                .map_or(String::new(), |slice| slice.iter().collect());
-                            let mut property = CharacterProperty::default();
-                            if run.marks.bold {
-                                property.bold = Some(Bold::from(true));
-                            }
-                            if run.marks.italic {
-                                property.italics = Some(Italics::from(true));
-                            }
-                            let styled = DocxRun::default().property(property).push_text(piece);
-                            paragraph = paragraph.push(styled);
-                        }
-                    }
-                    let subhead = matches!(block.kind(), BlockKind::Subhead);
-                    if subhead || block.align().is_some() {
-                        paragraph.property = Some(ParagraphProperty {
-                            style_id: subhead.then(|| ParagraphStyleId::from("Heading2")),
-                            justification: block.align().map(justification),
-                            ..Default::default()
-                        });
-                    }
-                    docx.document.push(paragraph);
-                }
-            }
-        }
-    }
-    let bytes = docx
-        .write(std::io::Cursor::new(Vec::new()))
-        .map_err(|err| err.to_string())?
-        .into_inner();
+    let bytes = docwrite_export::export_docx(book);
     crate::commands::write_atomically(path, &bytes)
 }
 

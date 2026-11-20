@@ -483,6 +483,33 @@ record docwrite.work.reader-writer-responsiveness/1 : work {
     author "Claude"
 }
 
+record docwrite.work.shared-wheel-interpreter/1 : work {
+    title "Take wheel distance from liminalkit's interpreter in the writer and the reader"
+    state completed
+    scope [
+        path "crates/docwrite-app/src/menu.rs",
+        path "crates/docwrite-app/src/scrollbar.rs",
+        path "crates/liminal-reader/src/app.rs",
+        path "crates/liminal-reader/src/wheel.rs"
+    ]
+    intent """
+        Wheel and touchpad input in the writer and the reader should move the view by what the device said, with nothing rounded away, and a spun wheel should cover a long PDF quickly. Both applications decided for themselves what a wheel line was worth (a fixed 0.1 page in the writer, a fixed 42 pixels in the reader), dropped the fraction of a notch a touchpad reports, and the reader's outline jumped three rows for any event however small. liminalkit now has a wheel interpreter that answers only "how far"; each application takes that answer and keeps its own scroll model, snapping, caret and render scheduling.
+        """
+    trace [
+        "Owner approved editing LiminalDoc as stage 5 of liminalkit's scroll work; each app adopts the interpreter alone and keeps its own model.",
+        "Writer uses the precision profile: no acceleration, so a manuscript view goes exactly as far as told; a notch stays 0.1 page.",
+        "Editor::scroll_wheel was kept as a wrapper over the new wheel_sample, because trace replay and existing tests are written in its pixel-and-line form.",
+        "Reader uses the accelerated profile with Ctrl+wheel left as scrolling; adding wheel zoom would be a new feature, not part of this change.",
+        "Reader's wheel distance setting keeps its meaning (one notch at three lines) and stays in physical pixels; scaling it by display scale would silently change a persisted setting.",
+        "The interpreter's result enters the reader as WheelPixels through scroll_by, so tile planning, the settle deadline, blit reuse and recorded traces are untouched.",
+        "Four reader architecture tests fail here because their PDF fixtures live in a Lege-ecosystem checkout this machine does not have; unrelated to the wheel change.",
+        "Reader's adopt_engine replaced the scroll model with defaults, so any second open lost wheel distance and kinetic settings, and the next save persisted the defaults.",
+        "Fixed by carrying tuning across document swaps and interrupting the wheel roll; mattered newly because Markdown reflow now swaps engines on every resize.",
+        "Reflowed strips get no page-number marks or page snapping; line-anchored PageUp/PageDown already worked unchanged across strip seams."
+    ]
+    author "dk"
+}
+
 record docwrite.work.spellcheck-optional/1 : work {
     title "Optional SymSpell spellchecking behind a feature flag"
     state proposed
@@ -493,6 +520,27 @@ record docwrite.work.spellcheck-optional/1 : work {
         Scoped 2026-10-08 by a survey agent. Design: worker mirrors the background-save debounce (dirty BlockIds, 300ms+ idle); squiggles stored as derived per-block annotations painted as a decoration pass (theme gains squiggle color; zero layout impact); suggestions (lookup top-5) computed lazily when the popup opens. UI: default off, toolbar toggle, F7 check-next, Ctrl+. popup with <=5 suggestions + Add to dictionary, Esc dismisses, caret never moves. Dictionaries: SCOWL-derived en_US/en_GB frequency lists (~1MB each, permissive BSD-style grant + Ispell affix terms, attribution file carried), user words in spell-words.txt inside the bundle; SymSpell stock frequency_dictionary_en_82_765.txt acceptable. API sketch: SpellChecker::load(dict)->Result, check_paragraph(&str)->Vec<Misspelling>, suggest(&str, n)->Vec<Suggestion>, add_user_word(&str). Alternatives rejected: zspell (custom non-standard license, slower, Jun 2024), hunspell-rs bindings (C++ build fragility, 2022). Risks: SymSpell ASCII bias needs fold rules for diacritics; 0.5.x API churn (pin exact, wrap behind trait); deletion index tens of MB resident (stays behind the flag). Est. ~800-1000 LOC: new crate ~500-700 (dict/check/worker/types) + ~250 app (lib/view/commands/toolbar) + ~30 typeset decoration hook. Acceptance: latency gate unchanged with flag on; squiggle <=1s after pause; check+clippy clean default and --all-features; offline; license notices present. Sequence: crate+dict+unit tests, worker wiring, squiggle+toggle, popup+keys+user words, latency run+notices.
         """
     depends_on [ @docwrite.req.typing-latency/1 ]
+    author "dk"
+}
+
+record docwrite.work.wpf-viewer-parity/1 : work {
+    title "Close the WPF Markdown viewer's remaining gaps in the reader"
+    state completed
+    scope [ path "Cargo.toml", path "crates/liminal-reader/**" ]
+    intent """
+        Make the reader a confident default opener for Markdown so the separate WPF viewer can be retired: reflow to the window, inline local images, per-user file association registration, drag-and-drop and reload — the features the WPF app had and the port lacked.
+        """
+    trace [
+        "User asked to merge the WPF viewer into liminaldoc; its parsing, theme and block walk had already been ported, so only the gaps listed in the comparison remained.",
+        "Images decode once at open and are kept across relayouts; remote URLs are deliberately not fetched so a double-clicked README never reaches the network.",
+        "An image is set as a line of its own, so pagination and strip cutting never split it without new atomic-row logic.",
+        "Associations reuse the WPF registrar's per-user HKCU keys; Linux writes a desktop entry and calls xdg-mime; macOS needs a bundle and says so.",
+        "Linux association branch type-checked standalone against x86_64-linux-android because no linux-gnu target is installed here.",
+        "Relayout reuses adopt_engine and restores place, zoom mode, outline scroll and search query; a request counter drops results superseded by newer opens or relayouts.",
+        "Startup open is spawned before the window exists, so its reflow width comes from the planned logical window size and is corrected by a relayout on arrival.",
+        "Not exercised by hand: no GUI session, registry writes or xdg-mime run here; covered by headless viewer tests and unit tests only."
+    ]
+    implements [ @docwrite.decision.reader-markdown-reflow ]
     author "dk"
 }
 

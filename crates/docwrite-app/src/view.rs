@@ -613,16 +613,12 @@ impl Editor {
             self.settings_open = false;
             return true;
         }
-        if let Some(row) = self
-            .settings_rows(width)
-            .into_iter()
-            .find(|row| {
-                x >= row.x as f32
-                    && x < (row.x + row.w) as f32
-                    && y >= row.y as f32
-                    && y < (row.y + row.h) as f32
-            })
-        {
+        if let Some(row) = self.settings_rows(width).into_iter().find(|row| {
+            x >= row.x as f32
+                && x < (row.x + row.w) as f32
+                && y >= row.y as f32
+                && y < (row.y + row.h) as f32
+        }) {
             self.activate_setting(row.kind);
         }
         true

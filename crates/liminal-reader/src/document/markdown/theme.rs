@@ -18,54 +18,56 @@ pub const PAGE_HEIGHT: f64 = 1056.0;
 /// Left and right page margins.
 pub const MARGIN_X: f64 = 72.0;
 /// Top and bottom page margins.
-pub const MARGIN_Y: f64 = 64.0;
+pub const MARGIN_Y: f64 = 48.0;
 
 /// Body text size (WPF `FlowDocument.FontSize`).
 pub const BODY_SIZE: f32 = 15.0;
-/// Code-block text size.
-pub const CODE_SIZE: f32 = 13.0;
+/// Table cell text size.
+pub const TABLE_SIZE: f32 = 13.0;
+/// Code-block text size (9 pt at 96 dpi; fits ~95 monospace columns per line).
+pub const CODE_SIZE: f32 = 12.0;
 /// HTML-block text size.
-pub const HTML_SIZE: f32 = 12.0;
-/// Heading sizes H1–H6 (WPF `BuildHeading`).
-pub const HEADING_SIZES: [f32; 6] = [30.0, 24.0, 20.0, 17.0, 15.0, 14.0];
-/// Line-height factor, shared with the chrome text renderer.
-pub const LINE_HEIGHT_FACTOR: f32 = 1.35;
+pub const HTML_SIZE: f32 = 11.5;
+/// Heading sizes H1–H6.
+pub const HEADING_SIZES: [f32; 6] = [26.0, 21.0, 17.5, 15.5, 14.0, 13.0];
+/// Line-height factor for Markdown prose and blocks.
+pub const LINE_HEIGHT_FACTOR: f32 = 1.30;
 
-/// Space after a paragraph (WPF paragraph margin).
-pub const PARAGRAPH_GAP: f64 = 10.0;
+/// Space after a paragraph.
+pub const PARAGRAPH_GAP: f64 = 8.0;
 /// Space above an H1 heading; other headings use [`OTHER_HEADING_TOP`].
-pub const H1_TOP: f64 = 4.0;
+pub const H1_TOP: f64 = 6.0;
 /// Space above H2–H6 headings.
-pub const OTHER_HEADING_TOP: f64 = 18.0;
+pub const OTHER_HEADING_TOP: f64 = 14.0;
 /// Space below a heading.
-pub const HEADING_BOTTOM: f64 = 6.0;
+pub const HEADING_BOTTOM: f64 = 5.0;
 /// Padding under an H1/H2 rule.
-pub const HEADING_RULE_PADDING: f64 = 4.0;
+pub const HEADING_RULE_PADDING: f64 = 3.0;
 /// Quote bar width and the padding after it.
-pub const QUOTE_BAR: f64 = 4.0;
+pub const QUOTE_BAR: f64 = 3.0;
 pub const QUOTE_PADDING: f64 = 12.0;
 /// Quote block vertical padding and bottom margin.
-pub const QUOTE_PAD_Y: f64 = 4.0;
-pub const QUOTE_GAP: f64 = 10.0;
-/// Nested list indentation (WPF list padding).
-pub const LIST_INDENT: f64 = 28.0;
+pub const QUOTE_PAD_Y: f64 = 3.0;
+pub const QUOTE_GAP: f64 = 8.0;
+/// Nested list indentation.
+pub const LIST_INDENT: f64 = 22.0;
 /// Paragraph margin inside list items and table cells.
 pub const TIGHT_PARAGRAPH_GAP: f64 = 2.0;
 /// Space after a list.
-pub const LIST_GAP: f64 = 10.0;
+pub const LIST_GAP: f64 = 8.0;
 /// Code-block padding and vertical margins.
-pub const CODE_PAD_X: f64 = 12.0;
-pub const CODE_PAD_Y: f64 = 10.0;
-pub const CODE_TOP: f64 = 4.0;
-pub const CODE_BOTTOM: f64 = 12.0;
+pub const CODE_PAD_X: f64 = 10.0;
+pub const CODE_PAD_Y: f64 = 8.0;
+pub const CODE_TOP: f64 = 3.0;
+pub const CODE_BOTTOM: f64 = 8.0;
 /// Table cell padding.
-pub const CELL_PAD_X: f64 = 8.0;
-pub const CELL_PAD_Y: f64 = 4.0;
+pub const CELL_PAD_X: f64 = 6.0;
+pub const CELL_PAD_Y: f64 = 2.5;
 /// Space below a table.
-pub const TABLE_GAP: f64 = 14.0;
+pub const TABLE_GAP: f64 = 10.0;
 /// Rule vertical margins.
 pub const RULE_TOP: f64 = 6.0;
-pub const RULE_BOTTOM: f64 = 10.0;
+pub const RULE_BOTTOM: f64 = 8.0;
 
 /// The WPF viewer's color table, one theme per appearance.
 #[derive(Debug, Clone, Copy)]
@@ -154,9 +156,9 @@ mod tests {
     fn heading_sizes_match_the_wpf_scale() {
         assert_eq!(
             (1..=6).map(heading_size).collect::<Vec<_>>(),
-            vec![30.0, 24.0, 20.0, 17.0, 15.0, 14.0]
+            vec![26.0, 21.0, 17.5, 15.5, 14.0, 13.0]
         );
-        assert_eq!(heading_size(0), 30.0);
-        assert_eq!(heading_size(9), 14.0);
+        assert_eq!(heading_size(0), 26.0);
+        assert_eq!(heading_size(9), 13.0);
     }
 }

@@ -4,9 +4,7 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{
-    ElementState, Ime, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent,
-};
+use winit::event::{ElementState, Ime, MouseButton, Touch, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
@@ -14,7 +12,7 @@ use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 use crate::chrome::{AppLayout, ScrollbarGeometry, ScrollbarState, StatusState, TrackRepeat};
 use crate::damage::DamageRegion;
 use crate::diagnostics::{FrameMetrics, PresentedCoverage, SeekTrace};
-use crate::document::engine::{DocumentEngine, DocumentEngineError};
+use crate::document::engine::{DocumentEngine, DocumentEngineError, DocumentFlow};
 use crate::document::layout::PageLayoutIndex;
 use crate::document::session::{SessionUpdate, UpdateQueue};
 use crate::document::synthetic::SyntheticEngine;
@@ -203,7 +201,15 @@ struct SearchUiState {
 enum HoverControl {
     Toolbar(ToolbarAction),
     Appearance(ColorMode),
+    /// A Markdown layout row: `true` is reflow, `false` Letter pages.
+    MarkdownFlow(bool),
 }
+
+/// Height of the options panel: five colour rows, then the Markdown layout
+/// heading and its two rows.
+const OPTIONS_PANEL_HEIGHT: u32 = 270;
+/// Options panel row the Markdown heading sits on; its choices follow.
+const OPTIONS_MARKDOWN_ROW: i32 = 5;
 
 struct ChromeSurfacePlacement {
     surface: Arc<SceneSurface>,
@@ -570,8 +576,24 @@ pub struct ViewerApp {
     zoom: f64,
     zoom_mode: ZoomMode,
     scale_factor: f64,
+    /// Markdown opens reflowed to the window (the default) rather than as
+    /// Letter pages. A reader preference, kept in the settings file.
+    markdown_reflow: bool,
+    /// Text size while reflowed, relative to 100% at the display's scale.
+    /// Zooming a reflowed document changes this and lays it out again.
+    reflow_text_scale: f64,
+    /// When to lay a reflowable document out again: a window border drag
+    /// pushes this back so only the settled width is laid out.
+    relayout_deadline: Option<Instant>,
+    /// Numbers relayouts so a superseded one's result is dropped.
+    relayout_request: u64,
+    /// A reload's place to return to once the reopened document arrives.
+    reload_spot: Option<ReloadSpot>,
     sidebar_visible: bool,
     outline_scroll_start: Option<usize>,
+    /// Decides how far each wheel movement goes; the scroll model decides
+    /// everything after that.
+    wheel: crate::wheel::WheelReader,
     fullscreen: bool,
     generation: u64,
     intent: ViewportIntent,
@@ -675,8 +697,8 @@ impl ViewerApp {
         let settings = ViewerSettings::load();
         let theme = theme_for_mode(settings.color_mode);
         let content_extents = vec![None; engine.descriptor().page_count as usize];
-        let layout = Arc::new(PageLayoutIndex::build_with_options(
-            &engine.descriptor().page_geometries,
+        let layout = Arc::new(build_page_layout(
+            engine.as_ref(),
             &content_extents,
             settings.trim_enabled,
             settings.color_mode,
@@ -776,8 +798,14 @@ impl ViewerApp {
             zoom: 1.0,
             zoom_mode: ZoomMode::Automatic,
             scale_factor: 1.0,
+            markdown_reflow: settings.markdown_reflow,
+            reflow_text_scale: 1.0,
+            relayout_deadline: None,
+            relayout_request: 0,
+            reload_spot: None,
             sidebar_visible: false,
             outline_scroll_start: None,
+            wheel: crate::wheel::WheelReader::new(Instant::now()),
             fullscreen: false,
             generation: 1,
             intent: ViewportIntent::empty(),
@@ -821,7 +849,7 @@ impl ViewerApp {
         }
         let attributes = Window::default_attributes()
             .with_title(window_title(&self.engine.descriptor().display_name))
-            .with_inner_size(LogicalSize::new(1280, 900))
+            .with_inner_size(LogicalSize::new(INITIAL_WINDOW_WIDTH, 900.0))
             .with_min_inner_size(LogicalSize::new(640, 420))
             .with_window_icon(window_icon());
         // Wayland app_id and X11 WM_CLASS. The desktop file's StartupWMClass
@@ -969,12 +997,16 @@ impl ViewerApp {
             self.sidebar_visible,
             &self.theme.metrics,
         );
-        if initial || self.zoom_mode != ZoomMode::Manual {
+        // A reflowed column's zoom is its text size at the display scale, so a
+        // scale change moves it even in manual mode.
+        if initial || self.zoom_mode != ZoomMode::Manual || self.engine.flow().is_reflow() {
             self.zoom = self.zoom_for_mode(self.zoom_mode);
         }
         self.update_scroll_extents();
         self.restore_anchor(anchor);
         self.bump_generation();
+        // Reflowed text follows the window, once the border stops moving.
+        self.schedule_relayout(RELAYOUT_SETTLE);
     }
 
     fn update_scroll_extents(&mut self) {
@@ -1027,6 +1059,11 @@ impl ViewerApp {
     }
 
     fn zoom_for_mode(&self, mode: ZoomMode) -> f64 {
+        // A reflowed column is laid out to fill the canvas; its zoom is the
+        // text size, whatever the mode.
+        if self.engine.flow().is_reflow() {
+            return self.reflow_zoom();
+        }
         match mode {
             ZoomMode::Automatic => self.automatic_zoom(),
             ZoomMode::FitWidth => self.fit_width_zoom(),
@@ -1065,6 +1102,20 @@ impl ViewerApp {
 
     fn set_zoom(&mut self, zoom: f64, mode: ZoomMode) {
         let anchor = self.reading_anchor();
+        // Zooming reflowed text sets its size: the old layout is magnified
+        // for the moment it takes to lay the column out again at the width
+        // that size leaves. The fit modes go back to 100%.
+        let reflowed = self.engine.flow().is_reflow();
+        let zoom = if reflowed {
+            self.reflow_text_scale = if mode == ZoomMode::Manual {
+                (zoom / self.scale_factor.max(0.1)).clamp(0.5, 4.0)
+            } else {
+                1.0
+            };
+            self.reflow_zoom()
+        } else {
+            zoom
+        };
         self.zoom = zoom.clamp(0.05, 12.0);
         self.zoom_mode = mode;
         self.update_scroll_extents();
@@ -1072,6 +1123,195 @@ impl ViewerApp {
         self.navigation_mode = NavigationMode::Idle;
         self.navigation_settle_deadline = None;
         self.bump_generation();
+        if reflowed {
+            self.schedule_relayout(Duration::ZERO);
+        }
+    }
+
+    /// How a reflowable document is laid out now: reflowed to the canvas,
+    /// or as Letter pages.
+    fn open_flow(&self) -> DocumentFlow {
+        if self.markdown_reflow {
+            DocumentFlow::Reflow {
+                width: self.reflow_width(),
+            }
+        } else {
+            DocumentFlow::Paged
+        }
+    }
+
+    /// The column width that fills the canvas at the reflow text size, in
+    /// document units: 96 to the inch, so logical pixels at 100%.
+    fn reflow_width(&self) -> f64 {
+        let logical_canvas = if self.app_layout.canvas.width >= 1.0 {
+            self.app_layout.canvas.width / self.scale_factor.max(0.1)
+        } else {
+            // Before the window exists (a startup open is spawned first):
+            // the size the window is created at, less its scrollbar.
+            INITIAL_WINDOW_WIDTH - self.theme.metrics.scrollbar_width
+        };
+        (logical_canvas / self.reflow_text_scale)
+            .max(crate::document::markdown::layout::REFLOW_MIN_WIDTH)
+            .round()
+    }
+
+    fn reflow_zoom(&self) -> f64 {
+        (self.scale_factor * self.reflow_text_scale).clamp(0.05, 12.0)
+    }
+
+    /// The flow the open document should be laid out in, when that is not
+    /// the flow it has. Width changes under a pixel are not worth a layout.
+    fn wanted_relayout(&self) -> Option<DocumentFlow> {
+        if !self.engine.can_reflow() {
+            return None;
+        }
+        let wanted = self.open_flow();
+        let differs = match (self.engine.flow(), wanted) {
+            (DocumentFlow::Paged, DocumentFlow::Paged) => false,
+            (DocumentFlow::Reflow { width: have }, DocumentFlow::Reflow { width: want }) => {
+                (have - want).abs() >= 1.0
+            }
+            _ => true,
+        };
+        differs.then_some(wanted)
+    }
+
+    /// Lay the document out again after `delay`, replacing any earlier
+    /// schedule: a border drag keeps pushing it back until the width rests.
+    fn schedule_relayout(&mut self, delay: Duration) {
+        if self.wanted_relayout().is_some() {
+            self.relayout_deadline = Some(Instant::now() + delay);
+            self.request_redraw();
+        }
+    }
+
+    /// Lay the document out again in the flow it should have, off the UI
+    /// thread. The current layout stays on screen and scrollable until the
+    /// new one arrives as [`ViewerEvent::DocumentRelaid`].
+    fn start_relayout(&mut self) {
+        self.relayout_deadline = None;
+        let Some(flow) = self.wanted_relayout() else {
+            return;
+        };
+        self.relayout_request = self.relayout_request.wrapping_add(1).max(1);
+        let request = self.relayout_request;
+        if let Some(proxy) = self.event_proxy.clone() {
+            let engine = Arc::clone(&self.engine);
+            let spawned = std::thread::Builder::new()
+                .name("liminaldoc-reader-relayout".to_owned())
+                .spawn(move || {
+                    if let Some(engine) = engine.relayout(flow) {
+                        let _ = proxy.send_event(ViewerEvent::DocumentRelaid { request, engine });
+                    }
+                });
+            if spawned.is_ok() {
+                return;
+            }
+        }
+        if let Some(engine) = self.engine.relayout(flow) {
+            self.adopt_relaid(request, engine);
+        }
+    }
+
+    /// Swap in a relaid document, keeping the reader where they were and
+    /// what they were searching for. A result a newer open or relayout has
+    /// superseded is dropped.
+    fn adopt_relaid(&mut self, request: u64, engine: Arc<dyn DocumentEngine>) {
+        if request != self.relayout_request {
+            return;
+        }
+        let spot = self.reading_spot();
+        let query = std::mem::take(&mut self.search_ui.query);
+        let search_open = self.search_ui.open;
+        let sidebar_start = self.outline_scroll_start;
+        let zoom_mode = self.zoom_mode;
+        if let Err(error) = self.adopt_engine(engine) {
+            eprintln!("viewer relayout failure: {error}");
+            return;
+        }
+        self.zoom_mode = zoom_mode;
+        self.zoom = self.zoom_for_mode(zoom_mode);
+        self.update_scroll_extents();
+        self.outline_scroll_start = sidebar_start;
+        if let Some(spot) = spot {
+            self.restore_reading_spot(spot);
+        }
+        if !query.is_empty() {
+            self.search_ui.cursor = query.len();
+            self.search_ui.query = query;
+            self.refresh_search_results();
+        }
+        // Through the setter, which hands IME back to the open field.
+        if search_open {
+            self.set_search_open(true);
+        }
+        // The window may have moved on while this layout was being made.
+        self.schedule_relayout(RELAYOUT_SETTLE);
+    }
+
+    /// Where the top of the view is, in terms that survive a relayout or a
+    /// reopen.
+    fn reading_spot(&self) -> Option<ReadingSpot> {
+        let viewport = self.viewport_document();
+        let placement = self.layout.page_at_y(viewport.y)?;
+        let fraction =
+            ((viewport.y - placement.bounds.y) / placement.bounds.height.max(1.0)).clamp(0.0, 1.0);
+        Some(ReadingSpot {
+            page: placement.page,
+            fraction,
+            position: self.engine.reading_position(placement.page, fraction),
+        })
+    }
+
+    /// Scroll so the top of the view is at `spot` again.
+    fn restore_reading_spot(&mut self, spot: ReadingSpot) {
+        let (page, fraction) = spot
+            .position
+            .and_then(|position| self.engine.locate_reading_position(position))
+            .unwrap_or((spot.page, spot.fraction));
+        let Some(last) = self.layout.placements().len().checked_sub(1) else {
+            return;
+        };
+        let Some(placement) = self.layout.placement(PageIndex(page.0.min(last as u32))) else {
+            return;
+        };
+        // The very top stays the very top, canvas margin included.
+        let y = if page.0 == 0 && fraction <= 0.0 {
+            0.0
+        } else {
+            placement.bounds.y + fraction * placement.bounds.height
+        };
+        self.apply_scroll(ScrollCommand::SetAbsolute(Vec2d {
+            x: self.scroll.position.x,
+            y: (y * self.zoom).clamp(0.0, self.scroll.max_position().y.max(0.0)),
+        }));
+        self.bump_generation();
+    }
+
+    /// Switch Markdown between reflowed text and Letter pages.
+    fn toggle_markdown_flow(&mut self) {
+        self.markdown_reflow = !self.markdown_reflow;
+        self.save_stage5_settings();
+        self.schedule_relayout(Duration::ZERO);
+        self.damage.mark_full();
+        self.request_redraw();
+    }
+
+    /// Open the current document again from disk, at the same place and
+    /// zoom: for a file that changed since it was opened.
+    fn reload_document(&mut self) {
+        let Some(path) = self.engine.source_path().map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        if let Some(spot) = self.reading_spot() {
+            self.reload_spot = Some(ReloadSpot {
+                path: path.clone(),
+                spot,
+                zoom: self.zoom,
+                zoom_mode: self.zoom_mode,
+            });
+        }
+        self.open_document(&path);
     }
 
     fn record_content_extent(&mut self, page: PageIndex, structure: &PageStructure) -> bool {
@@ -1091,8 +1331,8 @@ impl ViewerApp {
     fn rebuild_stage5_layout(&mut self) {
         let anchor = self.reading_anchor();
         self.render_variant = self.render_variant.wrapping_add(1);
-        self.layout = Arc::new(PageLayoutIndex::build_with_options(
-            &self.engine.descriptor().page_geometries,
+        self.layout = Arc::new(build_page_layout(
+            self.engine.as_ref(),
             &self.content_extents,
             self.trim_enabled,
             self.color_mode,
@@ -1113,6 +1353,7 @@ impl ViewerApp {
             trim_enabled: self.trim_enabled,
             color_mode: self.color_mode,
             movement: self.scroll.tuning,
+            markdown_reflow: self.markdown_reflow,
         }
         .save_async();
     }
@@ -1545,6 +1786,15 @@ impl ViewerApp {
     /// trace is complete by construction rather than by remembering to add
     /// each new call site.
     fn apply_scroll(&mut self, command: ScrollCommand) {
+        if !matches!(
+            command,
+            ScrollCommand::WheelPixels(_)
+                | ScrollCommand::WheelLines(_)
+                | ScrollCommand::TouchpadPan(_)
+        ) {
+            // Anything but the wheel moving the view ends the wheel's roll.
+            self.wheel.interrupt();
+        }
         if let Some(recorder) = self.trace_recorder.as_mut() {
             recorder.record(command);
         }
@@ -1690,6 +1940,10 @@ impl ViewerApp {
     /// scrolling is untouched, nothing snaps on its own, and the move settles
     /// exactly the way a jump does.
     fn snap_to_page_boundary(&mut self) {
+        // Reflowed text has no pages to snap to, only invisible strips.
+        if self.layout.continuous {
+            return;
+        }
         let viewport = self.viewport_document();
         let max_scroll = (self.layout.total_height - viewport.height).max(0.0);
         let Some(target) = nearest_page_boundary(
@@ -1990,6 +2244,7 @@ impl ViewerApp {
             .page_artifacts
             .get(&placement.page)
             .map(|artifacts| artifacts.structure.links.as_ref())
+            .filter(|links| !links.is_empty())
             .or_else(|| {
                 self.engine
                     .descriptor()
@@ -2306,6 +2561,13 @@ impl ViewerApp {
                     self.options_visible = false;
                     return;
                 }
+                if let Some(reflow) = self.options_flow_at(self.input.pointer_position) {
+                    if reflow != self.markdown_reflow {
+                        self.toggle_markdown_flow();
+                    }
+                    self.options_visible = false;
+                    return;
+                }
                 if self
                     .search_field_rect()
                     .contains(self.input.pointer_position)
@@ -2542,7 +2804,7 @@ impl ViewerApp {
 
     fn options_panel_rect(&self) -> Option<RectF> {
         const WIDTH: f64 = 292.0;
-        const HEIGHT: f64 = 206.0;
+        const HEIGHT: f64 = OPTIONS_PANEL_HEIGHT as f64;
         let canvas = self.app_layout.canvas;
         (canvas.width >= WIDTH + 24.0 && canvas.height >= HEIGHT + 24.0).then_some(RectF {
             x: canvas.right() - WIDTH - 14.0,
@@ -2555,6 +2817,9 @@ impl ViewerApp {
     fn hover_control_at(&self, point: PointF) -> Option<HoverControl> {
         if let Some(mode) = self.options_color_at(point) {
             return Some(HoverControl::Appearance(mode));
+        }
+        if let Some(reflow) = self.options_flow_at(point) {
+            return Some(HoverControl::MarkdownFlow(reflow));
         }
         self.app_layout
             .toolbar
@@ -2572,7 +2837,8 @@ impl ViewerApp {
         )
     }
 
-    fn options_color_at(&self, point: PointF) -> Option<ColorMode> {
+    /// The options panel row under `point`, counting the first colour as 0.
+    fn options_row_at(&self, point: PointF) -> Option<i32> {
         if !self.options_visible {
             return None;
         }
@@ -2580,7 +2846,20 @@ impl ViewerApp {
         if !panel.contains(point) {
             return None;
         }
-        let row = ((point.y - panel.y - 35.0) / 28.0).floor() as i32;
+        Some(((point.y - panel.y - 35.0) / 28.0).floor() as i32)
+    }
+
+    /// The Markdown layout choice under `point`: `true` reflows.
+    fn options_flow_at(&self, point: PointF) -> Option<bool> {
+        match self.options_row_at(point)? - OPTIONS_MARKDOWN_ROW {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        }
+    }
+
+    fn options_color_at(&self, point: PointF) -> Option<ColorMode> {
+        let row = self.options_row_at(point)?;
         match row {
             0 => Some(ColorMode::Original),
             1 => Some(ColorMode::Night),
@@ -2688,6 +2967,12 @@ impl ViewerApp {
             self.set_search_open(true);
             return;
         }
+        if self.input.modifiers.control_key()
+            && matches!(key, Key::Character(character) if character.as_str().eq_ignore_ascii_case("r"))
+        {
+            self.reload_document();
+            return;
+        }
         // Some Linux keyboard stacks report PageUp/PageDown inconsistently as
         // logical named keys while a text/IME path is active.  Physical HID
         // codes are layout-independent, so handle them before search editing.
@@ -2767,6 +3052,10 @@ impl ViewerApp {
                 self.bump_generation();
             }
             Key::Named(NamedKey::F11) => self.toggle_fullscreen(),
+            Key::Named(NamedKey::F5) => self.reload_document(),
+            Key::Character(character) if character.as_str().eq_ignore_ascii_case("l") => {
+                self.toggle_markdown_flow();
+            }
             Key::Character(character) if character.as_str() == "+" || character.as_str() == "=" => {
                 self.set_zoom(self.zoom * std::f64::consts::SQRT_2, ZoomMode::Manual);
             }
@@ -3049,7 +3338,7 @@ impl ViewerApp {
     fn open_document_with_password(&mut self, path: &std::path::Path, password: Option<&str>) {
         let started = Instant::now();
         if self.event_proxy.is_none() {
-            let result = open_document_engine(path, password);
+            let result = open_document_engine(path, password, self.open_flow());
             self.finish_open(path, password.is_some(), started, result, false);
             return;
         }
@@ -3094,9 +3383,12 @@ impl ViewerApp {
         }
         pending.spawned = true;
         let pending = pending.clone();
+        // The width is read now: by the time a startup open is spawned the
+        // window exists and its canvas has a size.
+        let flow = self.open_flow();
         let Some(proxy) = self.event_proxy.clone() else {
             self.pending_open = None;
-            let result = open_document_engine(&pending.path, pending.password.as_deref());
+            let result = open_document_engine(&pending.path, pending.password.as_deref(), flow);
             self.finish_open(
                 &pending.path,
                 pending.password.is_some(),
@@ -3109,7 +3401,7 @@ impl ViewerApp {
         let spawned = std::thread::Builder::new()
             .name("liminaldoc-reader-open".to_owned())
             .spawn(move || {
-                let result = open_document_engine(&pending.path, pending.password.as_deref());
+                let result = open_document_engine(&pending.path, pending.password.as_deref(), flow);
                 let _ = proxy.send_event(ViewerEvent::DocumentOpened(DocumentOpened {
                     request: pending.request,
                     path: pending.path,
@@ -3121,7 +3413,7 @@ impl ViewerApp {
         if spawned.is_err()
             && let Some(pending) = self.pending_open.take()
         {
-            let result = open_document_engine(&pending.path, pending.password.as_deref());
+            let result = open_document_engine(&pending.path, pending.password.as_deref(), flow);
             self.finish_open(
                 &pending.path,
                 pending.password.is_some(),
@@ -3151,6 +3443,15 @@ impl ViewerApp {
                     }
                 } else {
                     self.trace_document_load(started);
+                    if let Some(reload) = self.reload_spot.take_if(|reload| reload.path == path) {
+                        if reload.zoom_mode == ZoomMode::Manual {
+                            self.set_zoom(reload.zoom, ZoomMode::Manual);
+                        }
+                        self.restore_reading_spot(reload.spot);
+                    }
+                    // A startup open was laid out for the window's planned
+                    // size; the window it actually got may differ.
+                    self.schedule_relayout(Duration::ZERO);
                 }
             }
             Err(DocumentEngineError::PasswordRequired) => {
@@ -3258,8 +3559,8 @@ impl ViewerApp {
         let page_count = engine.descriptor().page_count;
         let content_extents = vec![None; page_count as usize];
         self.render_variant = self.render_variant.wrapping_add(1);
-        let layout = Arc::new(PageLayoutIndex::build_with_options(
-            &engine.descriptor().page_geometries,
+        let layout = Arc::new(build_page_layout(
+            engine.as_ref(),
             &content_extents,
             self.trim_enabled,
             self.color_mode,
@@ -3307,11 +3608,21 @@ impl ViewerApp {
         self.pointer_warm = None;
         self.hovered_link = None;
         self.status = StatusState::default();
+        // The movement settings are the reader's, not the document's: a
+        // fresh model would put the wheel distance and kinetic preference
+        // back to their defaults, and the next settings save would write
+        // those defaults over the reader's own.
+        let tuning = self.scroll.tuning;
         self.scroll = ScrollModel::new();
+        self.scroll.tuning = tuning;
+        self.wheel.interrupt();
         self.presented_scroll = Vec2d::ZERO;
         self.outline_scroll_start = None;
         self.navigation_mode = NavigationMode::Idle;
         self.navigation_settle_deadline = None;
+        // A relayout in flight belongs to the document being replaced.
+        self.relayout_request = self.relayout_request.wrapping_add(1).max(1);
+        self.relayout_deadline = None;
         self.intent = ViewportIntent::empty();
         self.zoom_mode = ZoomMode::Automatic;
         self.update_scroll_extents();
@@ -3347,6 +3658,7 @@ impl ViewerApp {
         self.update_scroll_extents();
         self.restore_anchor(anchor);
         self.bump_generation();
+        self.schedule_relayout(Duration::ZERO);
     }
 
     fn toggle_fullscreen(&mut self) {
@@ -3964,11 +4276,28 @@ impl ViewerApp {
         }
 
         let status_height = self.app_layout.status.height.round().max(1.0) as u32;
+        // Reflowed text has no real pages; how far through it is says more.
+        let place = if self.layout.continuous {
+            let max = self.scroll.max_position().y;
+            let through = if max > 0.0 {
+                (self.scroll.position.y / max * 100.0).clamp(0.0, 100.0)
+            } else {
+                100.0
+            };
+            format!(
+                "{through:.0}% through   ·   Text {:.0}%",
+                self.reflow_text_scale * 100.0
+            )
+        } else {
+            format!(
+                "Page {} of {}   ·   {:.0}%",
+                self.status.current_page.map_or(0, |page| page.0 + 1),
+                self.status.page_count,
+                self.zoom * 100.0,
+            )
+        };
         let mut status_text = format!(
-            "Page {} of {}   ·   {:.0}%   ·   {:.0} MiB",
-            self.status.current_page.map_or(0, |page| page.0 + 1),
-            self.status.page_count,
-            self.zoom * 100.0,
+            "{place}   ·   {:.0} MiB",
             memory_bytes as f64 / (1024.0 * 1024.0)
         );
         // Transient indexing progress; disappears once the index is complete.
@@ -4321,7 +4650,7 @@ impl ViewerApp {
 
     fn render_options_surface(&mut self, output: &mut Vec<ChromeSurfacePlacement>) {
         const WIDTH: u32 = 292;
-        const HEIGHT: u32 = 206;
+        const HEIGHT: u32 = OPTIONS_PANEL_HEIGHT;
         let Some(panel) = self.options_panel_rect() else {
             return;
         };
@@ -4396,6 +4725,61 @@ impl ViewerApp {
                     self.theme.colors.text
                 },
                 bold: self.color_mode == mode,
+                centered: false,
+            });
+        }
+        // Markdown layout. Shown whatever is open: it is the preference the
+        // next Markdown document opens with.
+        let heading_y = 38 + OPTIONS_MARKDOWN_ROW * 28 + 4;
+        text.push(TextPaint {
+            text: "Markdown".to_owned(),
+            x: 14,
+            y: heading_y,
+            max_width: WIDTH - 28,
+            size: 14.0,
+            color: self.theme.colors.text,
+            bold: true,
+            centered: false,
+        });
+        let flows = [
+            (true, "Reflow to the window  (L)"),
+            (false, "Letter pages  (L)"),
+        ];
+        for (offset, (reflow, label)) in flows.into_iter().enumerate() {
+            let y = 38 + (OPTIONS_MARKDOWN_ROW + 1 + offset as i32) * 28;
+            let chosen = self.markdown_reflow == reflow;
+            let hovered = self.hovered_control == Some(HoverControl::MarkdownFlow(reflow));
+            if chosen || hovered {
+                rectangles.push(RectPaint {
+                    rect: RectI {
+                        x: 10,
+                        y: y - 3,
+                        width: WIDTH - 26,
+                        height: 24,
+                    },
+                    color: if chosen {
+                        self.theme.colors.selection
+                    } else {
+                        hover_adjusted_color(
+                            self.theme.colors.chrome,
+                            true,
+                            color_luminance(self.theme.colors.chrome) < 0.35,
+                        )
+                    },
+                });
+            }
+            text.push(TextPaint {
+                text: label.to_owned(),
+                x: 18,
+                y,
+                max_width: WIDTH - 38,
+                size: 13.0,
+                color: if chosen {
+                    contrast_text_color(self.theme.colors.selection)
+                } else {
+                    self.theme.colors.text
+                },
+                bold: chosen,
                 centered: false,
             });
         }
@@ -4540,6 +4924,11 @@ impl ApplicationHandler<ViewerEvent> for ViewerApp {
                     pending.startup,
                 );
             }
+            ViewerEvent::DocumentRelaid { request, engine } => {
+                self.adopt_relaid(request, engine);
+                self.damage.mark_full();
+                self.request_redraw();
+            }
         }
     }
 
@@ -4551,6 +4940,8 @@ impl ApplicationHandler<ViewerEvent> for ViewerApp {
     ) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            // A file dropped on the window opens in it, as in the WPF viewer.
+            WindowEvent::DroppedFile(path) => self.open_document(&path),
             WindowEvent::Resized(size) => {
                 self.resize(size.width, size.height, false);
                 // X11 and Wayland deliver a burst of `Resized` events during a
@@ -4594,45 +4985,35 @@ impl ApplicationHandler<ViewerEvent> for ViewerApp {
                 }
                 self.frame.settle_if_quiet();
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                self.metrics.input_received = Some(Instant::now());
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                let now = Instant::now();
+                self.metrics.input_received = Some(now);
                 self.cancel_autoscroll();
+                let sample = self.wheel.sample(delta, phase, self.input.modifiers, now);
                 if self.sidebar_visible
                     && self
                         .app_layout
                         .sidebar
                         .contains(self.input.pointer_position)
                 {
-                    let rows = match delta {
-                        MouseScrollDelta::PixelDelta(position) => {
-                            if position.y > 0.0 {
-                                -3
-                            } else if position.y < 0.0 {
-                                3
-                            } else {
-                                0
-                            }
-                        }
-                        MouseScrollDelta::LineDelta(_, y) => (-y.signum() * 3.0) as i32,
-                    };
+                    let visible = self.app_layout.sidebar.height;
+                    let rows = self.wheel.outline_rows(&sample, visible);
                     if rows != 0 {
                         self.scroll_outline(rows);
                     }
                     return;
                 }
-                match delta {
-                    MouseScrollDelta::PixelDelta(position) => {
-                        self.scroll_by(ScrollCommand::WheelPixels(Vec2d {
-                            x: -position.x,
-                            y: -position.y,
-                        }));
-                    }
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        self.scroll_by(ScrollCommand::WheelLines(Vec2d {
-                            x: -f64::from(x),
-                            y: -f64::from(y),
-                        }));
-                    }
+                // The interpreter's distance goes in as pixels; the model's
+                // own wheel scale still applies on top, as the setting says.
+                let viewport = Vec2d {
+                    x: self.scroll.viewport_extent.width,
+                    y: self.scroll.viewport_extent.height,
+                };
+                let moved =
+                    self.wheel
+                        .document(&sample, self.scroll.tuning.line_wheel_distance, viewport);
+                if moved.x != 0.0 || moved.y != 0.0 {
+                    self.scroll_by(ScrollCommand::WheelPixels(moved));
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -4722,9 +5103,16 @@ impl ApplicationHandler<ViewerEvent> for ViewerApp {
                 self.bump_generation();
             }
         }
+        if self
+            .relayout_deadline
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.start_relayout();
+        }
         let deadline = [
             self.scrollbar.preview_deadline(),
             self.navigation_settle_deadline,
+            self.relayout_deadline,
             self.hovered_link
                 .as_ref()
                 .and_then(LinkHoverState::peek_deadline),
@@ -4750,6 +5138,60 @@ impl ApplicationHandler<ViewerEvent> for ViewerApp {
     }
 }
 
+/// Lay the pages out on the canvas. A reflowed document's strips sit edge to
+/// edge with no gap or canvas margin, and trimming them would cut its text.
+fn build_page_layout(
+    engine: &dyn DocumentEngine,
+    content_extents: &[Option<RectF>],
+    trim_enabled: bool,
+    color_mode: crate::document::ColorMode,
+    render_variant: u64,
+    metrics: &crate::theme::ThemeMetrics,
+) -> PageLayoutIndex {
+    let continuous = engine.flow().is_reflow();
+    let mut metrics = *metrics;
+    if continuous {
+        metrics.page_gap = 0.0;
+        metrics.canvas_margin = 0.0;
+    }
+    let mut layout = PageLayoutIndex::build_with_options(
+        &engine.descriptor().page_geometries,
+        content_extents,
+        trim_enabled && !continuous,
+        color_mode,
+        render_variant,
+        &metrics,
+    );
+    layout.continuous = continuous;
+    layout
+}
+
+/// A place in a document that survives laying it out again or reopening it:
+/// the page and how far down it, plus the engine's flow-independent reading
+/// position when it has one.
+#[derive(Debug, Clone, Copy)]
+struct ReadingSpot {
+    page: PageIndex,
+    fraction: f64,
+    position: Option<f64>,
+}
+
+/// What a reload returns to: the place and zoom in the document at `path`.
+#[derive(Debug, Clone)]
+struct ReloadSpot {
+    path: std::path::PathBuf,
+    spot: ReadingSpot,
+    zoom: f64,
+    zoom_mode: ZoomMode,
+}
+
+/// The logical width the window is created at.
+const INITIAL_WINDOW_WIDTH: f64 = 1280.0;
+
+/// How long a window border has to rest before a reflowed document is laid
+/// out again for the new width.
+const RELAYOUT_SETTLE: Duration = Duration::from_millis(140);
+
 /// The base window and dialog title; the open document's name follows it.
 const WINDOW_TITLE: &str = "Liminaldoc";
 
@@ -4757,9 +5199,12 @@ fn window_title(document: &str) -> String {
     format!("{WINDOW_TITLE} — {document}")
 }
 
+/// Open `path`. `flow` is how a reflowable document (Markdown) is laid out;
+/// a fixed-layout one ignores it.
 fn open_document_engine(
     path: &std::path::Path,
     password: Option<&str>,
+    flow: DocumentFlow,
 ) -> Result<Arc<dyn DocumentEngine>, DocumentEngineError> {
     // Content wins over the extension (see `classify_document_path`): a PDF
     // with a wrong or missing suffix opens as a PDF, and text misnamed
@@ -4768,7 +5213,11 @@ fn open_document_engine(
         crate::cli::classify_document_path(path),
         crate::cli::LaunchMode::Markdown(_)
     ) {
-        return crate::document::markdown::MarkdownEngine::open(path)
+        let flow = match flow {
+            DocumentFlow::Paged => crate::document::markdown::MdFlow::Pages,
+            DocumentFlow::Reflow { width } => crate::document::markdown::MdFlow::Reflow { width },
+        };
+        return crate::document::markdown::MarkdownEngine::open_flow(path, flow)
             .map(|engine| Arc::new(engine) as Arc<dyn DocumentEngine>);
     }
     open_pdf_engine(path, password)
@@ -4924,7 +5373,10 @@ fn paint_scene(
         };
         let page_rect = RectI::from(page_screen);
         painter.fill_rect(page_rect, theme.colors.paper);
-        painter.stroke_rect(page_rect, 1, theme.colors.page_border);
+        // Reflowed strips are one column: a border would draw the cuts.
+        if !layout.continuous {
+            painter.stroke_rect(page_rect, 1, theme.colors.page_border);
+        }
 
         painter.push_clip(page_rect);
         if let Some(preview) = previews.get_variant(placement.page, layout.render_variant) {
@@ -5017,12 +5469,15 @@ fn paint_scene(
             // blank, and must not read as one that is still loading either.
             painter.stroke_rect(page_rect, 3, theme.colors.error);
         }
-        draw_page_number_marker(
-            painter,
-            page_rect,
-            placement.page.0 + 1,
-            theme.colors.muted_text,
-        );
+        // A strip's foot is mid-text in a reflowed column: no page mark.
+        if !layout.continuous {
+            draw_page_number_marker(
+                painter,
+                page_rect,
+                placement.page.0 + 1,
+                theme.colors.muted_text,
+            );
+        }
     }
     paint_measure_overlay(
         painter,
@@ -5748,6 +6203,134 @@ mod tests {
         app.zoom = 1.0;
         app.update_scroll_extents();
         app
+    }
+
+    fn long_markdown_engine() -> Arc<dyn DocumentEngine> {
+        let mut source = String::new();
+        for index in 0..120 {
+            source.push_str(&format!(
+                "## Part {index}\n\nParagraph {index} carries enough words to wrap across a narrow window at least once.\n\n"
+            ));
+        }
+        Arc::new(crate::document::markdown::MarkdownEngine::open_source(
+            "long.md", &source,
+        ))
+    }
+
+    /// Reflowed Markdown fills the canvas, sits in one seamless column, is
+    /// laid out again when the window narrows or the text is zoomed, keeps
+    /// the reader's place through each relayout, and goes back to Letter
+    /// pages on request. Headless, every relayout runs synchronously.
+    #[test]
+    fn reflowed_markdown_follows_the_window_and_keeps_its_place() {
+        let mut app = headless_app(long_markdown_engine());
+        app.markdown_reflow = true;
+        app.start_relayout();
+        assert!(app.layout.continuous, "opened as pages, now reflowed");
+        let fills_canvas = |app: &ViewerApp| {
+            (app.layout.total_width * app.zoom - app.app_layout.canvas.width).abs() < 1.5
+        };
+        assert!(
+            fills_canvas(&app),
+            "{} vs {}",
+            app.layout.total_width,
+            app.app_layout.canvas.width
+        );
+        for pair in app.layout.placements().windows(2) {
+            assert!(
+                (pair[0].bounds.bottom() - pair[1].bounds.y).abs() < 1e-9,
+                "strips must sit edge to edge"
+            );
+        }
+
+        // Half way down, then narrow the window.
+        let middle = app.scroll.max_position().y * 0.5;
+        app.apply_scroll(ScrollCommand::SetAbsolute(Vec2d { x: 0.0, y: middle }));
+        let before = app
+            .reading_spot()
+            .and_then(|spot| spot.position)
+            .expect("position");
+        let wide = app.layout.total_width;
+        app.resize(820, 900, false);
+        assert!(
+            app.relayout_deadline.is_some(),
+            "a resize schedules a relayout"
+        );
+        app.start_relayout();
+        assert!(app.layout.total_width < wide);
+        assert!(fills_canvas(&app));
+        let after = app
+            .reading_spot()
+            .and_then(|spot| spot.position)
+            .expect("position");
+        assert!(
+            (after - before).abs() < 0.5,
+            "place kept: {before} -> {after}"
+        );
+
+        // Zooming reflowed text makes it bigger and lays it out again to fit.
+        app.set_zoom(app.zoom * std::f64::consts::SQRT_2, ZoomMode::Manual);
+        assert!((app.reflow_text_scale - std::f64::consts::SQRT_2).abs() < 1e-9);
+        app.start_relayout();
+        assert!(fills_canvas(&app));
+        assert!((app.zoom - std::f64::consts::SQRT_2).abs() < 1e-9);
+
+        // Letter pages again, still at the same place.
+        app.markdown_reflow = false;
+        app.start_relayout();
+        assert!(!app.layout.continuous);
+        assert!(
+            app.layout
+                .placements()
+                .iter()
+                .all(|placement| (placement.bounds.height - 1056.0).abs() < 1e-9)
+        );
+        let paged = app
+            .reading_spot()
+            .and_then(|spot| spot.position)
+            .expect("position");
+        assert!(
+            (paged - before).abs() < 1.0,
+            "place kept: {before} -> {paged}"
+        );
+    }
+
+    /// A relayout that a newer one or a new document superseded is dropped.
+    #[test]
+    fn a_superseded_relayout_is_dropped() {
+        let mut app = headless_app(long_markdown_engine());
+        let stale = app
+            .engine
+            .relayout(DocumentFlow::Reflow { width: 500.0 })
+            .expect("relayout");
+        app.relayout_request = 7;
+        app.adopt_relaid(6, stale);
+        assert!(!app.layout.continuous, "an old request must not be adopted");
+    }
+
+    /// Opening another document, or relaying one out, keeps the reader's
+    /// wheel and kinetic settings: they used to reset to the defaults, and
+    /// the next settings save wrote the defaults over the reader's own.
+    #[test]
+    fn opening_a_document_keeps_the_movement_settings() {
+        let mut app = headless_app(long_markdown_engine());
+        app.scroll.tuning.line_wheel_distance = 77.0;
+        app.scroll.tuning.kinetic_enabled = !app.scroll.tuning.kinetic_enabled;
+        let tuning = app.scroll.tuning;
+        app.adopt_engine(long_markdown_engine()).expect("adopt");
+        assert_eq!(app.scroll.tuning, tuning);
+    }
+
+    #[test]
+    fn page_snapping_is_off_in_a_reflowed_column() {
+        let mut app = headless_app(long_markdown_engine());
+        app.markdown_reflow = true;
+        app.start_relayout();
+        // Page snapping has nothing to snap to in a reflowed column.
+        app.apply_scroll(ScrollCommand::SetAbsolute(Vec2d { x: 0.0, y: 333.0 }));
+        let before = app.scroll.position.y;
+        app.snap_to_page_boundary();
+        assert_eq!(app.scroll.position.y, before);
     }
 
     #[test]

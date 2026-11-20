@@ -320,7 +320,10 @@ fn wp51_fullscreen_button_and_settings_pane_configure_the_writer() {
         .find(|b| b.action == Action::Fullscreen)
         .expect("WP51 toolbar button");
     assert_eq!(wp_btn.label, "WP51");
-    editor.hover((wp_btn.x + wp_btn.w / 2) as f32, (wp_btn.y + wp_btn.h / 2) as f32);
+    editor.hover(
+        (wp_btn.x + wp_btn.w / 2) as f32,
+        (wp_btn.y + wp_btn.h / 2) as f32,
+    );
     editor.pointer(true);
     editor.pointer(false);
     assert!(editor.is_fullscreen());

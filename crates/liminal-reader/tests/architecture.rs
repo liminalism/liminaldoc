@@ -42,9 +42,9 @@ fn viewer_pdf_fixture() -> std::path::PathBuf {
 fn pdf_links_reach_viewer_space_with_destination_geometry() {
     use std::io::Write;
 
+    use exprim::test_support::builder::PdfBuilder;
     use liminaldoc_reader::document::LinkTarget;
     use liminaldoc_reader::document::pdf_engine::PdfEngine;
-    use exprim::test_support::builder::PdfBuilder;
 
     let mut builder = PdfBuilder::new();
     builder.add_object(1, "<</Type/Catalog/Pages 2 0 R>>");

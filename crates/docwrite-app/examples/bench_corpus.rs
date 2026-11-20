@@ -35,9 +35,16 @@ years earlier than the catalogue allowed.",
 ];
 
 fn noto() -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf");
-    std::fs::read(&path).expect("NotoSans-Regular.ttf beside the workspace")
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for rel in [
+        "../../../liminalkit/crates/liminalkit-test-fonts/fonts/NotoSans-Regular.ttf",
+        "../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(manifest.join(rel)) {
+            return bytes;
+        }
+    }
+    panic!("NotoSans-Regular.ttf beside the workspace")
 }
 
 fn chapter_body(chapter: usize, paragraphs: usize) -> String {

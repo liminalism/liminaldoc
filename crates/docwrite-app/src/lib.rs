@@ -231,6 +231,10 @@ pub struct Editor {
     recent: Vec<PathBuf>,
     /// Running total of a trackpad gesture, in pages, while one is under way.
     gesture: Option<f64>,
+    /// Turns wheel and trackpad samples into a distance in pages. Its
+    /// profile has no acceleration: in a manuscript the view goes as far as
+    /// it was told and no further.
+    wheel_reader: liminalkit_shell::scroll::WheelInterpreter,
     /// Where the last paint put the scrollbar.
     scrollbar: Option<ScrollbarLayout>,
     /// Pointer offset from the thumb's top while the thumb is dragged.
@@ -315,6 +319,9 @@ impl Editor {
             menu: None,
             recent: Vec::new(),
             gesture: None,
+            wheel_reader: liminalkit_shell::scroll::WheelInterpreter::new(
+                liminalkit_shell::scroll::WheelProfile::precision(),
+            ),
             scrollbar: None,
             scroll_grab: None,
             row_pitch: 800.0,
@@ -1118,7 +1125,10 @@ impl Editor {
             .line_end
             .filter(|(position, _, _)| *position == self.book.selection().focus);
         for line in lines.iter() {
-            let baseline = top + self.line_baseline_px(document, line.baseline, scale).round() as i32;
+            let baseline = top
+                + self
+                    .line_baseline_px(document, line.baseline, scale)
+                    .round() as i32;
             let start_x = left as f32 + (inset + line.indent) * scale;
             let line_start = line
                 .glyphs
@@ -1618,7 +1628,12 @@ pub(crate) fn family_defs() -> Vec<FamilyDef> {
         for (name, [regular, bold, italic, bold_italic]) in [
             (
                 "Georgia",
-                ["georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"],
+                [
+                    "georgia.ttf",
+                    "georgiab.ttf",
+                    "georgiai.ttf",
+                    "georgiaz.ttf",
+                ],
             ),
             (
                 "Times New Roman",
@@ -1626,7 +1641,12 @@ pub(crate) fn family_defs() -> Vec<FamilyDef> {
             ),
             (
                 "Segoe UI",
-                ["segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"],
+                [
+                    "segoeui.ttf",
+                    "segoeuib.ttf",
+                    "segoeuii.ttf",
+                    "segoeuiz.ttf",
+                ],
             ),
             (
                 "Arial",
@@ -1710,11 +1730,9 @@ pub(crate) fn family_defs() -> Vec<FamilyDef> {
         });
     }
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    #[cfg(not(target_os = "windows"))]
-    let noto =
-        vec![manifest.join("../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf")];
-    #[cfg(target_os = "windows")]
     let noto = vec![
+        manifest
+            .join("../../../liminalkit/crates/liminalkit-test-fonts/fonts/NotoSans-Regular.ttf"),
         manifest.join("../../liminalkit/crates/liminalkit-test-fonts/fonts/NotoSans-Regular.ttf"),
         manifest.join("../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf"),
     ];

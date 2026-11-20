@@ -124,16 +124,43 @@ record docwrite.decision.reader-markdown-parser/1 : decision {
         and cannot transfer, but the document pipeline can. pulldown-cmark
         0.13 is CommonMark-correct where a hand-rolled parser would be
         subset-and-bugs; the vello viewer's hand parser is smaller and less
-        proven. WPF behaviors preserved deliberately: soft breaks harden to
-        hard breaks, images keep URL+alt and render the alt fallback, .txt
-        opens as Markdown.
+        proven. Images keep URL+alt and render the alt fallback, and .txt opens
+        as Markdown. The WPF soft-break hardening was dropped: hard-wrapped
+        CommonMark source turned every source line into a rendered line and,
+        with whole-block page breaks, inflated page counts (135 to 98 pages
+        over the reader's own docs once soft breaks reflow and blocks flow
+        across pages). Explicit hard breaks and <br> still break lines.
         """
     consequences """
         One new crates.io dependency (pulldown-cmark). The block/inline model
         in document/markdown/model.rs mirrors the WPF converter set, so future
-        WPF improvements have a clear port target. Known v1 limits stay open:
-        no image loading, no syntax highlighting, equal table columns.
+        WPF improvements have a clear port target. Authors who relied on
+        single newlines for line structure must use a hard break. Known v1
+        limits stay open: no image loading, no syntax highlighting, no
+        superscript/subscript (the pulldown-cmark flag conflicts with
+        strikethrough), table header rows are not repeated on continuation
+        pages.
         """
+}
+
+record docwrite.decision.reader-markdown-reflow/1 : decision {
+    title "Reader Markdown reflows to the window by default; Letter pages are a toggle"
+    state proposed
+    scope [
+        path "crates/liminal-reader/src/app.rs",
+        path "crates/liminal-reader/src/document/markdown/**"
+    ]
+    decision """
+        Markdown opens as one column wrapped to the canvas width, served to the viewer as seamless strips; Letter pages remain one key (L) or options-panel click away and the choice persists in viewer settings.
+        """
+    context """
+        The WPF viewer read better because FlowDocument reflowed to the window, while the port laid Markdown on fixed 816x1056 pages like a PDF. Rejected: one tall page per document (defeats per-page compile, search and tile caches on long files) and fixed-height strips with page rules (orphan rules leave visible gaps). Strips cut only where no line straddles, placed with zero gap and no border, keep the page model untouched.
+        """
+    consequences """
+        Resizing or zooming a reflowed document lays it out again off the UI thread after the border rests (140 ms); parse and image decode are kept so only shaping repeats. Reading place survives via flow-independent block positions. Zoom in reflow means text size. Page snapping, page marks and Page X of Y are off in reflow.
+        """
+    depends_on [ @docwrite.decision.reader-markdown-parser ]
+    author "dk"
 }
 
 record docwrite.decision.reader-reads-only/1 : decision {

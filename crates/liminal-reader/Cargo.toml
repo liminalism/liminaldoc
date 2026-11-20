@@ -50,10 +50,13 @@ crossbeam-channel.workspace = true
 thiserror.workspace = true
 winit.workspace = true
 liminalkit-raster = { workspace = true }
+# The wheel interpreter only: how far a wheel movement goes.
+liminalkit-shell = { workspace = true }
 cosmic-text.workspace = true
 arboard.workspace = true
 exprim.workspace = true
 pulldown-cmark.workspace = true
+image.workspace = true
 tempfile.workspace = true
 open.workspace = true
 # The same vendored dialog crate both Lege GUIs use.
@@ -77,3 +80,8 @@ liminalkit-raster = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Per-user file associations (`--register-associations`): the registry and
+# the shell's change notification. Already in the graph through winit.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_UI_Shell"] }

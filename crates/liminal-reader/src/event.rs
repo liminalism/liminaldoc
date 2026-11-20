@@ -12,6 +12,12 @@ pub enum ViewerEvent {
     GpuPrepared(Result<(), String>),
     /// A document open finished off the UI thread.
     DocumentOpened(DocumentOpened),
+    /// A relayout of the open document finished off the UI thread; `request`
+    /// lets the viewer drop one that a newer relayout or open superseded.
+    DocumentRelaid {
+        request: u64,
+        engine: Arc<dyn DocumentEngine>,
+    },
 }
 
 /// The outcome of one background document open.

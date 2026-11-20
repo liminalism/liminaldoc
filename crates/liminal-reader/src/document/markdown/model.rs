@@ -10,20 +10,21 @@
 //! (emphasis, strong, strikethrough, code spans, links, images, task-list
 //! markers, autolinks, inline HTML).
 //!
-//! Two WPF behaviors are preserved deliberately:
-//!
-//! - soft line breaks render as hard breaks (`UseSoftlineBreakAsHardlineBreak`
-//!   in the WPF pipeline), so an author's line structure survives;
-//! - images keep only their URL and alt text here; the WPF viewer loads the
-//!   bitmap and falls back to muted italic alt text, and this port renders
-//!   that fallback until image loading exists.
+//! Soft line breaks inside prose collapse to spaces so hard-wrapped CommonMark
+//! paragraphs and list items reflow smoothly across the fixed page measure,
+//! while explicit hard breaks (two trailing spaces, a trailing backslash, or
+//! inline `<br>` tags) force a line break. Images keep their URL and alt text;
+//! the URL is decoded by `images` and the alt text is the fallback.
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag};
+use pulldown_cmark::{
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag,
+};
 
 /// The CommonMark extensions this port enables, matching the WPF viewer's
-/// advanced pipeline (tables, footnotes, strikethrough, task lists) plus
-/// heading attributes, YAML front matter (parsed and then skipped, never
-/// rendered), and math spans (rendered as code).
+/// advanced pipeline (tables, footnotes, strikethrough, task lists) plus GFM
+/// alerts, definition lists, heading attributes, YAML front
+/// matter (parsed and then skipped, never rendered), and math spans (rendered
+/// as code).
 pub fn markdown_options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
@@ -32,6 +33,8 @@ pub fn markdown_options() -> Options {
         | Options::ENABLE_HEADING_ATTRIBUTES
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_MATH
+        | Options::ENABLE_GFM
+        | Options::ENABLE_DEFINITION_LIST
 }
 
 /// One block of a parsed Markdown document.
@@ -67,7 +70,7 @@ pub enum Block {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Inline {
     Text(String),
-    /// A line break. Soft breaks are hardened to match the WPF pipeline.
+    /// An explicit hard line break (`  \n`, `\\\n`, or `<br>`).
     Break,
     Code(String),
     /// Single `*`/`_` emphasis (italic).
@@ -81,7 +84,8 @@ pub enum Inline {
         title: String,
         children: Vec<Inline>,
     },
-    /// The URL is kept for future image loading; `alt` is what renders today.
+    /// A local image that decodes is drawn (see `images`); otherwise `alt`
+    /// renders in its place.
     Image {
         url: String,
         alt: String,
@@ -117,6 +121,19 @@ pub fn parse_markdown(text: &str) -> Vec<Block> {
 
 type EventStream<'a> = std::iter::Peekable<Parser<'a>>;
 
+fn is_inline_tag(tag: &Tag<'_>) -> bool {
+    matches!(
+        tag,
+        Tag::Emphasis
+            | Tag::Strong
+            | Tag::Strikethrough
+            | Tag::Link { .. }
+            | Tag::Image { .. }
+            | Tag::Superscript
+            | Tag::Subscript
+    )
+}
+
 fn parse_blocks(events: &mut EventStream<'_>) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut stray: Vec<Inline> = Vec::new();
@@ -127,8 +144,16 @@ fn parse_blocks(events: &mut EventStream<'_>) -> Vec<Block> {
                 let Some(Event::Start(tag)) = events.next() else {
                     break;
                 };
-                flush_stray(&mut blocks, &mut stray);
-                blocks.extend(parse_container(tag, events));
+                if is_inline_tag(&tag) {
+                    // Tight list items emit inline containers directly inside
+                    // `Tag::Item` without an enclosing `Tag::Paragraph`; keep
+                    // them in the active inline stream so the item stays one
+                    // paragraph and retains its bold/italic/link spans.
+                    push_container_inline(&mut stray, tag, events);
+                } else {
+                    flush_stray(&mut blocks, &mut stray);
+                    blocks.extend(parse_container(tag, events));
+                }
             }
             Some(Event::Rule) => {
                 events.next();
@@ -139,8 +164,6 @@ fn parse_blocks(events: &mut EventStream<'_>) -> Vec<Block> {
                 let Some(event) = events.next() else {
                     break;
                 };
-                // Inline events outside a block cannot happen from a
-                // well-formed stream; keep the text rather than drop it.
                 push_single_inline(&mut stray, event);
             }
         }
@@ -155,8 +178,29 @@ fn flush_stray(blocks: &mut Vec<Block>, stray: &mut Vec<Inline>) {
     }
 }
 
-/// Convert one container start tag plus its contents. Returns a list because a
-/// footnote definition renders as a marker paragraph followed by its blocks.
+fn quote_kind_label(kind: BlockQuoteKind) -> &'static str {
+    match kind {
+        BlockQuoteKind::Note => "Note",
+        BlockQuoteKind::Tip => "Tip",
+        BlockQuoteKind::Important => "Important",
+        BlockQuoteKind::Warning => "Warning",
+        BlockQuoteKind::Caution => "Caution",
+    }
+}
+
+fn is_html_comment(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with("<!--") && trimmed.ends_with("-->")
+}
+
+fn is_html_break(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.eq_ignore_ascii_case("<br>")
+        || trimmed.eq_ignore_ascii_case("<br/>")
+        || trimmed.eq_ignore_ascii_case("<br />")
+}
+
+/// Convert one container start tag plus its contents.
 fn parse_container(tag: Tag<'_>, events: &mut EventStream<'_>) -> Vec<Block> {
     match tag {
         Tag::Paragraph => vec![Block::Paragraph(parse_inlines(events))],
@@ -164,18 +208,43 @@ fn parse_container(tag: Tag<'_>, events: &mut EventStream<'_>) -> Vec<Block> {
             level: heading_level(level),
             inlines: parse_inlines(events),
         }],
-        Tag::BlockQuote(_) => vec![Block::Quote(parse_inner_blocks(events))],
+        Tag::BlockQuote(kind) => {
+            let mut inner = parse_inner_blocks(events);
+            if let Some(kind) = kind {
+                let label = quote_kind_label(kind);
+                inner.insert(
+                    0,
+                    Block::Paragraph(vec![Inline::Strong(vec![Inline::Text(label.to_owned())])]),
+                );
+            }
+            vec![Block::Quote(inner)]
+        }
         Tag::CodeBlock(kind) => vec![parse_code_block(kind, events)],
-        Tag::HtmlBlock => vec![Block::Html(parse_raw_text(events))],
+        Tag::HtmlBlock => {
+            let raw = parse_raw_text(events);
+            let trimmed = raw.trim_end_matches('\n');
+            if trimmed.trim().is_empty() || is_html_comment(trimmed) {
+                Vec::new()
+            } else {
+                vec![Block::Html(trimmed.to_owned())]
+            }
+        }
         Tag::List(first) => vec![parse_list(first, events)],
         Tag::Item => {
             // A bare item outside a list cannot happen; keep its blocks.
             vec![Block::Quote(parse_inner_blocks(events))]
         }
         Tag::FootnoteDefinition(label) => {
-            let mut blocks = vec![Block::Paragraph(vec![Inline::Text(format!("[^{label}]"))])];
-            blocks.extend(parse_inner_blocks(events));
-            blocks
+            let mut inner = parse_inner_blocks(events);
+            let prefix = Inline::Strong(vec![Inline::Text(format!("[^{label}]: "))]);
+            if let Some(Block::Paragraph(inlines)) = inner.first_mut() {
+                inlines.insert(0, prefix);
+                inner
+            } else {
+                let mut blocks = vec![Block::Paragraph(vec![prefix])];
+                blocks.extend(inner);
+                blocks
+            }
         }
         Tag::Table(alignments) => vec![parse_table(alignments, events)],
         Tag::TableHead | Tag::TableRow | Tag::TableCell => {
@@ -183,16 +252,16 @@ fn parse_container(tag: Tag<'_>, events: &mut EventStream<'_>) -> Vec<Block> {
             vec![Block::Paragraph(parse_inlines(events))]
         }
         Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. } => {
-            // Inline containers at block level cannot happen; keep the text.
-            vec![Block::Paragraph(parse_inlines(events))]
+            let mut inlines = Vec::new();
+            push_container_inline(&mut inlines, tag, events);
+            vec![Block::Paragraph(inlines)]
         }
         Tag::Superscript | Tag::Subscript => {
-            // Not enabled in this port's options; flatten defensively.
             vec![Block::Paragraph(parse_inlines(events))]
         }
-        Tag::DefinitionList | Tag::DefinitionListDefinition => {
-            // Not enabled in this port's options; keep the blocks unstyled.
-            parse_inner_blocks(events)
+        Tag::DefinitionList => parse_inner_blocks(events),
+        Tag::DefinitionListDefinition => {
+            vec![Block::Quote(parse_inner_blocks(events))]
         }
         Tag::DefinitionListTitle => {
             vec![Block::Paragraph(vec![Inline::Strong(parse_inlines(
@@ -236,6 +305,17 @@ fn parse_inlines(events: &mut EventStream<'_>) -> Vec<Inline> {
     inlines
 }
 
+fn push_text_inline(inlines: &mut Vec<Inline>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(Inline::Text(existing)) = inlines.last_mut() {
+        existing.push_str(text);
+    } else {
+        inlines.push(Inline::Text(text.to_owned()));
+    }
+}
+
 fn push_container_inline(inlines: &mut Vec<Inline>, tag: Tag<'_>, events: &mut EventStream<'_>) {
     match tag {
         Tag::Emphasis => inlines.push(Inline::Emphasis(parse_inlines(events))),
@@ -271,12 +351,19 @@ fn push_container_inline(inlines: &mut Vec<Inline>, tag: Tag<'_>, events: &mut E
 
 fn push_single_inline(inlines: &mut Vec<Inline>, event: Event<'_>) {
     match event {
-        Event::Text(text) => inlines.push(Inline::Text(text.to_string())),
+        Event::Text(text) => push_text_inline(inlines, &text),
         Event::Code(code) => inlines.push(Inline::Code(code.to_string())),
-        Event::Html(html) | Event::InlineHtml(html) => inlines.push(Inline::Html(html.to_string())),
-        Event::SoftBreak | Event::HardBreak => inlines.push(Inline::Break),
+        Event::Html(html) | Event::InlineHtml(html) => {
+            if is_html_break(&html) {
+                inlines.push(Inline::Break);
+            } else if !is_html_comment(&html) {
+                inlines.push(Inline::Html(html.to_string()));
+            }
+        }
+        Event::SoftBreak => push_text_inline(inlines, " "),
+        Event::HardBreak => inlines.push(Inline::Break),
         Event::TaskListMarker(checked) => inlines.push(Inline::Task(checked)),
-        Event::FootnoteReference(label) => inlines.push(Inline::Text(format!("[^{label}]"))),
+        Event::FootnoteReference(label) => push_text_inline(inlines, &format!("[^{label}]")),
         Event::InlineMath(math) | Event::DisplayMath(math) => {
             inlines.push(Inline::Code(math.to_string()));
         }
@@ -538,12 +625,53 @@ mod tests {
     }
 
     #[test]
-    fn soft_breaks_harden_like_the_wpf_pipeline() {
-        let Block::Paragraph(inlines) = parse_one("first\nsecond\n") else {
+    fn soft_breaks_reflow_and_hard_breaks_split() {
+        let Block::Paragraph(soft) = parse_one("first\nsecond\n") else {
             panic!("expected a paragraph");
         };
-        assert!(inlines.contains(&Inline::Break));
-        assert_eq!(plain_text(&inlines), "first\nsecond");
+        assert!(!soft.contains(&Inline::Break));
+        assert_eq!(plain_text(&soft), "first second");
+
+        let Block::Paragraph(hard) = parse_one("first  \nsecond<br/>third\n") else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(
+            hard.iter()
+                .filter(|inline| matches!(inline, Inline::Break))
+                .count(),
+            2
+        );
+        assert_eq!(plain_text(&hard), "first\nsecond\nthird");
+    }
+
+    #[test]
+    fn tight_list_items_keep_inline_formatting_in_one_paragraph() {
+        let Block::List { items, .. } =
+            parse_one("- one *two* **three** [four](#anchor) `five`\n- next\n")
+        else {
+            panic!("expected a list");
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0].len(),
+            1,
+            "tight list item with inline spans must stay one paragraph: {:?}",
+            items[0]
+        );
+        let Block::Paragraph(inlines) = &items[0][0] else {
+            panic!("expected paragraph");
+        };
+        assert!(inlines.iter().any(|i| matches!(i, Inline::Emphasis(_))));
+        assert!(inlines.iter().any(|i| matches!(i, Inline::Strong(_))));
+        assert!(inlines.iter().any(|i| matches!(i, Inline::Link { .. })));
+        assert!(inlines.iter().any(|i| matches!(i, Inline::Code(_))));
+    }
+
+    #[test]
+    fn html_comments_are_skipped_while_html_elements_render() {
+        let blocks = parse_markdown("<!-- hidden comment -->\n\n<div>x</div>\n");
+        assert_eq!(blocks.len(), 1);
+        assert!(matches!(blocks[0], Block::Html(_)));
     }
 
     #[test]

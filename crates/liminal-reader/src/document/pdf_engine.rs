@@ -12,12 +12,12 @@ use exprim::render_api::{
     RenderColorPolicy, RenderLimits, RenderQuality, RenderRequest,
 };
 use exprim::render_cpu::{CpuBackendOptions, CpuWorkerContext};
+use exprim::source::MmapSource;
+use exprim::text::{CharType, TextPage, TextPageOptions};
 use lege_render_wgpu::{
     ExperimentalImageRenderer, ImageRenderExecution, ImageRendererPreference,
     ImageRendererTelemetry,
 };
-use exprim::source::MmapSource;
-use exprim::text::{CharType, TextPage, TextPageOptions};
 
 use crate::geometry::{Affine, PointF, RectF};
 use crate::paint::PixelSurface;
@@ -819,12 +819,12 @@ fn ingest_rgba_to_xrgb(
 /// that it is worth typing a password.
 fn classify_open_error(error: exprim::document::DocumentError) -> DocumentEngineError {
     match error {
-        exprim::document::DocumentError::Security(exprim::security::SecurityError::PasswordRequired) => {
-            DocumentEngineError::PasswordRequired
-        }
-        exprim::document::DocumentError::Security(exprim::security::SecurityError::IncorrectPassword) => {
-            DocumentEngineError::IncorrectPassword
-        }
+        exprim::document::DocumentError::Security(
+            exprim::security::SecurityError::PasswordRequired,
+        ) => DocumentEngineError::PasswordRequired,
+        exprim::document::DocumentError::Security(
+            exprim::security::SecurityError::IncorrectPassword,
+        ) => DocumentEngineError::IncorrectPassword,
         other => DocumentEngineError::Engine(other.to_string()),
     }
 }
@@ -894,8 +894,10 @@ mod tests {
         // Nothing the reader can type opens a document the renderer cannot
         // decrypt, so it must not be offered a password field.
         let error = classify_open_error(
-            exprim::security::SecurityError::UnsupportedScheme(exprim::security::EncryptionScheme::None)
-                .into(),
+            exprim::security::SecurityError::UnsupportedScheme(
+                exprim::security::EncryptionScheme::None,
+            )
+            .into(),
         );
         assert!(matches!(error, DocumentEngineError::Engine(_)));
     }

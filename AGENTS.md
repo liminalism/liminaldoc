@@ -4,12 +4,14 @@ This is Liminaldoc, an independent Cargo workspace for the document reader,
 writer and lightweight launcher. The source is staged from Lege before its
 own repository is split out. Its AKR ledger belongs to this repository.
 
-Build from here with `cargo check --workspace --all-targets`. The PDF engine
+Build from here with `cargo check --workspace --all-targets`. Lege-ecosystem
 and liminalkit are sibling workspaces during this extraction. Their paths must
-be remapped before packaging a distributable release. The PDF engine's JPEG
-2000 codec reaches one more sibling: `../jpegXL-rs/JPXL` (a checkout of
-`liminalism/JPXL`), which `lege-codecs/jp2lam` names by path; without it the
-reader does not build.
+be remapped before packaging a distributable release. The PDF engine, exprim
+(with its jp2lam and jbig2enc-rust codecs), comes from GitHub `main`, the same
+source Lege-ecosystem declares; a local `../exprim` checkout is not used.
+Pointing exprim anywhere else links two copies of it through
+lege-render-wgpu and fails with E0308 "a different `exprim::...`".
+`cargo update -p exprim` moves to the current upstream tip.
 
 Performance work has reproducible headless benchmarks: `bench_corpus`
 (docwrite-app example) writes a long manuscript as `.legebook`, PDF and

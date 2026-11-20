@@ -105,7 +105,7 @@ fn run() -> Result<(), RunError> {
         [] => open(None, fullscreen, source),
         [book] if !book.starts_with('-') => open(Some(PathBuf::from(book)), fullscreen, source),
         _ => Err(RunError::other(
-            "usage: liminaldoc-writer [--fullscreen] [--source SOURCE.pdf] [DOCUMENT] | liminaldoc-writer export BOOK.legebook OUT.pdf|OUT.md|OUT.txt|OUT.docx",
+            "usage: liminaldoc-writer [--fullscreen] [--source SOURCE.pdf] [DOCUMENT] | liminaldoc-writer export BOOK.legebook OUT.pdf|OUT.md|OUT.txt|OUT.docx|OUT.idml|OUT.typ|OUT.tex",
         )),
     }
 }
@@ -117,7 +117,10 @@ fn export(book: &Path, out: &Path) -> Result<(), RunError> {
         Some("md") => editor.export_markdown_to(out),
         Some("txt") => editor.export_text_to(out),
         Some("docx") => editor.export_docx_to(out),
-        _ => Err("the output must end in .pdf, .md, .txt or .docx".to_string()),
+        Some("idml") => editor.export_idml_to(out),
+        Some("typ") => editor.export_typst_to(out).map(|_| ()),
+        Some("tex") => editor.export_latex_to(out).map(|_| ()),
+        _ => Err("the output must end in .pdf, .md, .txt, .docx, .idml, .typ or .tex".to_string()),
     }
     .map_err(RunError::other)?;
     println!("wrote {}", out.display());
@@ -497,6 +500,9 @@ impl EditorApp {
                 .add_filter("Lege book", &["legebook"])
                 .add_filter("PDF", &["pdf"])
                 .add_filter("Word document", &["docx"])
+                .add_filter("InDesign IDML", &["idml"])
+                .add_filter("Typst project", &["typ"])
+                .add_filter("LaTeX project", &["tex"])
                 .add_filter("Markdown", &["md"])
                 .add_filter("Plain text", &["txt"])
                 .set_file_name(name)
@@ -517,9 +523,15 @@ impl EditorApp {
             "legebook" => self.tabs.save_as_bundle(&path),
             "pdf" => self.tabs.export_pdf_to(&path),
             "docx" => self.tabs.export_docx_to(&path),
+            "idml" => self.tabs.export_idml_to(&path),
+            "typ" => self.tabs.export_typst_to(&path).map(|_| ()),
+            "tex" => self.tabs.export_latex_to(&path).map(|_| ()),
             "md" => self.tabs.export_markdown_to(&path),
             "txt" => self.tabs.export_text_to(&path),
-            _ => Err("save filename must end in .legebook, .pdf, .docx, .md or .txt".into()),
+            _ => Err(
+                "save filename must end in .legebook, .pdf, .docx, .idml, .typ, .tex, .md or .txt"
+                    .into(),
+            ),
         };
         match result {
             Ok(()) => {
@@ -1167,14 +1179,8 @@ impl liminalkit_windowing::PixelApp for EditorApp {
             })
     }
 
-    fn on_scroll_event(&mut self, event: &liminalkit_windowing::ScrollEvent) {
-        let phase = match event.phase {
-            liminalkit_windowing::GesturePhase::Started => docwrite_app::Phase::Started,
-            liminalkit_windowing::GesturePhase::Moved => docwrite_app::Phase::Moved,
-            liminalkit_windowing::GesturePhase::Ended => docwrite_app::Phase::Ended,
-            liminalkit_windowing::GesturePhase::Cancelled => docwrite_app::Phase::Cancelled,
-        };
-        self.tabs.scroll_wheel(event.pixel_dy, event.line_dy, phase);
+    fn on_wheel(&mut self, sample: &liminalkit_windowing::WheelSample) {
+        self.tabs.wheel_sample(sample);
     }
 }
 

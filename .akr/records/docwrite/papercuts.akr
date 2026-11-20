@@ -117,6 +117,17 @@ record docwrite.papercut.akr-context-rejected-positional-goal-its-cli/1 : paperc
     created_at 2026-11-01
 }
 
+record docwrite.papercut.akr-context-rejects-decision-keys-as-goal/1 : papercut {
+    title "akr context rejects decision keys as --goal without being obvious from…"
+    state verified
+    statement """
+        akr context rejects decision keys as --goal without being obvious from AGENTS.md step 2 when akr start returns decision records in search results.
+        """
+    observed_at git:b4e0a17883414b14e323a732c7752cfdacf9b60d
+    author "agent"
+    created_at 2026-11-18
+}
+
 record docwrite.papercut.akr-propose-rejected-repeated-implements/1 : papercut {
     title "AKR propose rejected repeated implements relation slots while recording…"
     state verified
@@ -137,6 +148,17 @@ record docwrite.papercut.building-liminaldoc-from-a-fresh-checkout-fails/1 : pap
     observed_at git:cdd4efc8bf6a5c21a21838cce00b491b3d057359
     author "claude"
     created_at 2026-11-03
+}
+
+record docwrite.papercut.building-liminaldoc-reader-with-default/1 : papercut {
+    title "Building liminaldoc-reader with default features fails with duplicate…"
+    state verified
+    statement """
+        Building liminaldoc-reader with default features fails with duplicate exprim versions because lege-render-wgpu pulls exprim from git while Cargo.toml uses path ../exprim without a git patch section.
+        """
+    observed_at git:b4e0a17883414b14e323a732c7752cfdacf9b60d
+    author "agent"
+    created_at 2026-11-18
 }
 
 record docwrite.papercut.cargo-clippy-p-docwrite-model-p-docwrite-app/1 : papercut {
@@ -227,6 +249,17 @@ record docwrite.papercut.crates-docwrite-app-tests-latency-gate-rs/1 : papercut 
     created_at 2026-11-03
 }
 
+record docwrite.papercut.crates-docwrite-export-tests-package-rs-looks/1 : papercut {
+    title "crates/docwrite-export/tests/package.rs looks for NotoSans-Regular.ttf…"
+    state verified
+    statement """
+        crates/docwrite-export/tests/package.rs looks for NotoSans-Regular.ttf under ../../../liminalkit/crates/liminalkit-text/test-fonts/ instead of ../../../liminalkit/crates/liminalkit-test-fonts/fonts/ or Face::discover(), causing package tests to fail with FileNotFound.
+        """
+    observed_at git:b4e0a17883414b14e323a732c7752cfdacf9b60d
+    author "antigravity"
+    created_at 2026-11-14
+}
+
 record docwrite.papercut.creating-writer-baseline-records-failed-because/1 : papercut {
     title "Creating writer baseline records failed because propose accepts claims…"
     state verified
@@ -237,6 +270,18 @@ record docwrite.papercut.creating-writer-baseline-records-failed-because/1 : pap
     about "akr"
     author "codex"
     created_at 2026-11-02
+}
+
+record docwrite.papercut.editing-reader-sources-through-bash-heredocs/1 : papercut {
+    title "Editing reader sources through Bash heredocs failed repeatedly with…"
+    state verified
+    statement """
+        Editing reader sources through Bash heredocs failed repeatedly with "unexpected EOF while looking for matching quote" whenever the embedded text held an apostrophe (Rust doc comments like reader's); writing the script to a scratch file and running it worked.
+        """
+    observed_at git:b4e0a17883414b14e323a732c7752cfdacf9b60d
+    about "claude-code-bash"
+    author "claude"
+    created_at 2026-11-20
 }
 
 record docwrite.papercut.extracted-reader-initially-inherited-the-writer/1 : papercut {

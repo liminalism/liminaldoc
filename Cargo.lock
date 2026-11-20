@@ -435,6 +435,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "combine"
 version = "4.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -821,7 +827,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -862,6 +868,7 @@ dependencies = [
 [[package]]
 name = "exprim"
 version = "0.4.0"
+source = "git+https://github.com/liminalism/exprim?branch=main#1671fddda00066c70719493ec8fcbf28202e6c78"
 dependencies = [
  "bitflags 2.13.2",
  "crossbeam-channel",
@@ -1097,6 +1104,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
 name = "gpu-allocator"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1238,7 +1255,9 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
  "exr",
+ "gif",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -1334,6 +1353,7 @@ dependencies = [
 [[package]]
 name = "jbig2enc-rust"
 version = "0.6.1"
+source = "git+https://github.com/liminalism/exprim?branch=main#1671fddda00066c70719493ec8fcbf28202e6c78"
 dependencies = [
  "anyhow",
  "fax 0.3.0",
@@ -1421,6 +1441,7 @@ dependencies = [
 [[package]]
 name = "jp2lam"
 version = "0.3.1"
+source = "git+https://github.com/liminalism/exprim?branch=main#1671fddda00066c70719493ec8fcbf28202e6c78"
 dependencies = [
  "jpxl-perceptual",
  "memmap2",
@@ -1563,10 +1584,12 @@ dependencies = [
  "cosmic-text",
  "crossbeam-channel",
  "exprim",
+ "image",
  "lege-gpu",
  "lege-render-wgpu",
  "libc",
  "liminalkit-raster",
+ "liminalkit-shell",
  "open",
  "pulldown-cmark",
  "rfd",
@@ -1575,6 +1598,7 @@ dependencies = [
  "softbuffer",
  "tempfile",
  "thiserror 2.0.20",
+ "windows-sys 0.61.2",
  "winit",
 ]
 
@@ -2260,7 +2284,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2909,7 +2933,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3321,10 +3345,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3938,7 +3962,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

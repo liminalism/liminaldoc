@@ -9,9 +9,16 @@ use std::path::PathBuf;
 use docwrite_typeset::{Document, Face, Geometry, Paragraph, ParagraphStyle};
 
 fn face() -> Face {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf");
-    Face::parse(std::fs::read(path).unwrap()).unwrap()
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for rel in [
+        "../../../liminalkit/crates/liminalkit-test-fonts/fonts/NotoSans-Regular.ttf",
+        "../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(manifest.join(rel)) {
+            return Face::parse(bytes).unwrap();
+        }
+    }
+    panic!("NotoSans-Regular.ttf not found");
 }
 
 /// A small page: a 160pt text block holds ten 16pt body lines.

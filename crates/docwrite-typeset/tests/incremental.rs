@@ -8,9 +8,16 @@ use std::path::PathBuf;
 use docwrite_typeset::{Face, GlyphAtlas, book_of_pages};
 
 fn noto() -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf");
-    std::fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for rel in [
+        "../../../liminalkit/crates/liminalkit-test-fonts/fonts/NotoSans-Regular.ttf",
+        "../../../liminalkit/crates/liminalkit-text/test-fonts/NotoSans-Regular.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(manifest.join(rel)) {
+            return bytes;
+        }
+    }
+    panic!("NotoSans-Regular.ttf not found");
 }
 
 #[test]

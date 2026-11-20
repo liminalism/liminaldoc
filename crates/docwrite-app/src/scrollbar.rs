@@ -3,14 +3,19 @@
 //! visible. The thumb's size shows how much of the book one screen holds.
 
 use crate::{Editor, Phase};
+use liminalkit_shell::scroll::{GesturePhase, Interpreted, ScrollSettings, Units, WheelSample};
+use std::time::Duration;
 
 /// Scrollbar width in logical pixels.
 pub const SCROLLBAR_W: f32 = 10.0;
 /// Smallest thumb in logical pixels, so a 1000-page book stays grabbable.
 const MIN_THUMB: f32 = 24.0;
-/// Pages scrolled per reported wheel line: about four lines of body text
-/// on a page that fits the window.
-const PAGES_PER_WHEEL_LINE: f64 = 0.1;
+/// Pages scrolled per wheel notch: about four lines of body text on a page
+/// that fits the window. The system's lines-per-notch setting scales it, so
+/// at the usual three a wheel line is a third of this.
+const PAGES_PER_WHEEL_NOTCH: f64 = 0.1;
+/// Menu pixels scrolled per wheel notch, in logical pixels: one row.
+const MENU_PIXELS_PER_NOTCH: f64 = 22.0;
 
 /// Where the last paint put the scrollbar, in window pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,19 +114,40 @@ impl Editor {
         self.scrollbar
     }
 
-    /// Wheel or trackpad input from the window. `pixel_dy` is the platform's
-    /// pixel delta (positive turns toward earlier pages, the way the wheel
-    /// turns); `line_dy` is set when the platform reported lines. A bare
-    /// wheel notch moves the view and leaves it there; a gesture with
+    /// Wheel or trackpad input from the window, as the host reported it.
+    ///
+    /// How far it goes is the wheel interpreter's answer, in pages: nothing
+    /// is rounded on the way, a fraction of a notch moves a fraction of the
+    /// distance, and the system's lines-per-notch setting is honoured. What
+    /// the movement then *does* is this editor's business and unchanged. A
+    /// bare wheel notch moves the view and leaves it there; a gesture with
     /// phases accumulates while it moves and settles on a page when it ends.
-    pub fn scroll_wheel(&mut self, pixel_dy: f32, line_dy: Option<f32>, phase: Phase) {
-        if self.menu_scroll(line_dy.map_or(pixel_dy, |lines| lines * 22.0 * self.ui_scale)) {
+    /// An open menu takes the wheel instead. Ctrl+wheel is zoom to the
+    /// interpreter and nothing here, since the writer has no zoom.
+    pub fn wheel_sample(&mut self, sample: &WheelSample) {
+        let settings = ScrollSettings::default();
+        if self.menu_open() {
+            let line = MENU_PIXELS_PER_NOTCH * f64::from(self.ui_scale) / 3.0;
+            let (_, pixels) = sample.pixels(&settings, (line, line), (0.0, 0.0));
+            self.menu_scroll(pixels);
             return;
         }
-        let pages = match line_dy {
-            Some(lines) if lines != 0.0 => -f64::from(lines) * PAGES_PER_WHEEL_LINE,
-            Some(_) => 0.0,
-            None => -f64::from(pixel_dy) / self.row_pitch * f64::from(self.per_row),
+        let line = PAGES_PER_WHEEL_NOTCH / 3.0;
+        let units = Units {
+            line: (line, line),
+            page: (self.viewport_pages(), self.viewport_pages()),
+            pixel: f64::from(self.per_row) / self.row_pitch,
+            settings,
+        };
+        let Interpreted::Scroll(scroll) = self.wheel_reader.interpret(sample, &units) else {
+            return;
+        };
+        let (_, pages) = scroll.displacement;
+        let phase = match sample.phase {
+            GesturePhase::Started => Phase::Started,
+            GesturePhase::Moved => Phase::Moved,
+            GesturePhase::Ended => Phase::Ended,
+            GesturePhase::Cancelled => Phase::Cancelled,
         };
         match phase {
             Phase::Started => {
@@ -141,6 +167,25 @@ impl Editor {
                 None => self.pager.scroll_by(pages),
             },
         }
+    }
+
+    /// Wheel or trackpad input reduced to a pixel delta and an optional line
+    /// delta: the form traces and tests are written in. `pixel_dy` is
+    /// positive towards earlier pages, the way the wheel turns; `line_dy` is
+    /// set when the platform reported lines, one to a notch. Goes through
+    /// [`Self::wheel_sample`].
+    pub fn scroll_wheel(&mut self, pixel_dy: f32, line_dy: Option<f32>, phase: Phase) {
+        let phase = match phase {
+            Phase::Started => GesturePhase::Started,
+            Phase::Moved => GesturePhase::Moved,
+            Phase::Ended => GesturePhase::Ended,
+            Phase::Cancelled => GesturePhase::Cancelled,
+        };
+        let sample = match line_dy {
+            Some(lines) => WheelSample::from_lines(0.0, lines, false, phase, Duration::ZERO),
+            None => WheelSample::from_pixels(0.0, f64::from(pixel_dy), phase, Duration::ZERO),
+        };
+        self.wheel_sample(&sample);
     }
 
     /// Scroll the view by `pages` and leave it there.
@@ -292,6 +337,75 @@ mod tests {
         // A later bare notch is not mistaken for part of the finished gesture.
         editor.scroll_wheel(-24.0, Some(-1.0), Phase::Moved);
         assert!((editor.pager().scroll() - 1.1).abs() < 1e-9);
+    }
+
+    fn windows_wheel(raw: f32, ms: u64) -> WheelSample {
+        WheelSample::from_lines(
+            0.0,
+            raw / 120.0,
+            true,
+            GesturePhase::Moved,
+            Duration::from_millis(ms),
+        )
+    }
+
+    #[test]
+    fn a_fraction_of_a_notch_scrolls_a_fraction_of_the_distance() {
+        // What a precision touchpad sends through the Windows wheel path:
+        // a few 120ths at a time. Forty threes are one notch, and move
+        // exactly as far as one notch does.
+        let mut editor = long_book();
+        for step in 0..40 {
+            editor.wheel_sample(&windows_wheel(-3.0, step * 18));
+        }
+        assert!(
+            (editor.pager().scroll() - 0.1).abs() < 1e-9,
+            "{}",
+            editor.pager().scroll()
+        );
+        let mut whole = long_book();
+        whole.wheel_sample(&windows_wheel(-120.0, 0));
+        assert!((whole.pager().scroll() - 0.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_fast_roll_goes_no_further_per_notch_than_a_slow_one() {
+        // The writer's wheel is not accelerated: a notch is a notch, so the
+        // view goes exactly where it was told however quickly it was told.
+        let mut slow = long_book();
+        let mut fast = long_book();
+        for step in 0..12 {
+            slow.wheel_sample(&windows_wheel(-120.0, step * 400));
+            fast.wheel_sample(&windows_wheel(-120.0, step * 18));
+        }
+        assert_eq!(slow.pager().scroll(), fast.pager().scroll());
+        assert!((slow.pager().scroll() - 1.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn scrolling_with_the_wheel_leaves_the_caret_and_the_selection_alone() {
+        let mut editor = long_book();
+        let caret = editor.caret.clone();
+        for step in 0..20 {
+            editor.wheel_sample(&windows_wheel(-120.0, step * 30));
+        }
+        let scrolled = editor.pager().scroll();
+        assert!(scrolled > 1.5);
+        assert_eq!(editor.caret, caret, "the caret did not move");
+        // Painting does not pull the view back to the caret either.
+        let mut frame = liminalkit_raster::WindowBuffer::new(1100, 800);
+        editor.paint(&mut frame);
+        editor.paint(&mut frame);
+        assert_eq!(editor.pager().scroll(), scrolled);
+    }
+
+    #[test]
+    fn control_and_the_wheel_do_not_scroll() {
+        let mut editor = long_book();
+        let mut zoom = windows_wheel(-120.0, 0);
+        zoom.modifiers.control = true;
+        editor.wheel_sample(&zoom);
+        assert_eq!(editor.pager().scroll(), 0.0);
     }
 
     #[test]

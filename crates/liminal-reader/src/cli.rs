@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::present::PresenterPreference;
 
-pub const USAGE: &str = "Usage: liminaldoc-reader [--presenter auto|gpu|software] [document.pdf|document.md]\n       liminaldoc-reader [--presenter auto|gpu|software] --synthetic [PAGE_COUNT]\n\nWithout a document the viewer opens an empty window; use its Open button\n(or Ctrl+O) to choose a PDF or Markdown file.";
+pub const USAGE: &str = "Usage: liminaldoc-reader [--presenter auto|gpu|software] [document.pdf|document.md]\n       liminaldoc-reader [--presenter auto|gpu|software] --synthetic [PAGE_COUNT]\n       liminaldoc-reader --register-associations | --unregister-associations\n\nWithout a document the viewer opens an empty window; use its Open button\n(or Ctrl+O) to choose a PDF or Markdown file, or drop one on the window.\n\n--register-associations makes this program the opener for .md and .markdown\nfiles for the current user; --unregister-associations undoes it.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchMode {
@@ -16,6 +16,11 @@ pub enum LaunchMode {
     /// for the user to pick a file.
     Empty,
     Help,
+    /// Make this executable the Markdown opener for the current user, then
+    /// exit without opening a window.
+    RegisterAssociations,
+    /// Undo [`LaunchMode::RegisterAssociations`].
+    UnregisterAssociations,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +47,8 @@ pub enum CliError {
     DuplicatePresenter,
     #[error("--synthetic cannot be combined with a document")]
     ConflictingDocumentModes,
+    #[error("--register-associations and --unregister-associations take no other arguments")]
+    AssociationsTakeNoArguments,
 }
 
 pub fn parse_launch_mode<I, S>(arguments: I) -> Result<LaunchMode, CliError>
@@ -69,6 +76,23 @@ where
             return Ok(LaunchConfig {
                 mode: LaunchMode::Help,
                 presenter: presenter.unwrap_or_default(),
+            });
+        }
+        if argument == OsStr::new("--register-associations")
+            || argument == OsStr::new("--unregister-associations")
+        {
+            // A setup command, alone on its line: anything beside it is a
+            // mistake worth reporting rather than silently opening.
+            if arguments.len() != 1 {
+                return Err(CliError::AssociationsTakeNoArguments);
+            }
+            return Ok(LaunchConfig {
+                mode: if argument == OsStr::new("--register-associations") {
+                    LaunchMode::RegisterAssociations
+                } else {
+                    LaunchMode::UnregisterAssociations
+                },
+                presenter: PresenterPreference::default(),
             });
         }
         if argument == OsStr::new("--presenter") {

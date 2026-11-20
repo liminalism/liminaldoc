@@ -383,6 +383,34 @@ impl Editor {
         crate::document_io::export_docx(&self.book, path)
     }
 
+    /// Write the book as an Adobe InDesign IDML package at `path`.
+    pub fn export_idml_to(&self, path: &Path) -> Result<(), String> {
+        let bytes = docwrite_export::export_idml(&self.book);
+        write_atomically(path, &bytes)
+    }
+
+    /// Write the book as a multi-file Typst project directory at `dir`.
+    pub fn export_typst_to(&self, dir: &Path) -> Result<docwrite_export::TypstProject, String> {
+        let project = docwrite_export::export_typst_project(&self.book);
+        project.write_to_dir(dir, self.bundle())?;
+        Ok(project)
+    }
+
+    /// Write the book as a multi-file LaTeX / Tectonic project directory at `dir`.
+    pub fn export_latex_to(&self, dir: &Path) -> Result<docwrite_export::LatexProject, String> {
+        let project = docwrite_export::export_latex_project(&self.book);
+        project.write_to_dir(dir, self.bundle())?;
+        Ok(project)
+    }
+
+    /// Validate what features of the active book can or cannot be represented in `destination`.
+    pub fn validate_export(
+        &self,
+        destination: docwrite_export::ExportDestination,
+    ) -> docwrite_export::ExportValidationReport {
+        docwrite_export::validate_export(&self.book, destination)
+    }
+
     /// Undo the last edit.
     pub fn undo(&mut self) {
         if self.book.undo().is_ok() {

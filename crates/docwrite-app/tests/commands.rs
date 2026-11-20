@@ -225,6 +225,25 @@ fn a_new_book_saves_reopens_autosaves_and_exports() {
             .unwrap()
             .contains("It began in the archive.")
     );
+    let idml = dir.join("Novel.idml");
+    editor.export_idml_to(&idml).unwrap();
+    assert!(
+        docwrite_export::validate_idml_package(&std::fs::read(&idml).unwrap()).is_ok(),
+        "exported IDML package is structurally valid"
+    );
+    let typst_dir = dir.join("Novel.typ");
+    let typst_proj = editor.export_typst_to(&typst_dir).unwrap();
+    assert!(typst_dir.join("manuscript.typ").is_file());
+    assert!(!typst_proj.block_anchors.is_empty());
+    let latex_dir = dir.join("Novel.tex");
+    let latex_proj = editor.export_latex_to(&latex_dir).unwrap();
+    assert!(latex_dir.join("manuscript.tex").is_file());
+    assert!(!latex_proj.block_anchors.is_empty());
+    assert!(
+        !editor
+            .validate_export(docwrite_export::ExportDestination::Latex)
+            .has_errors()
+    );
 
     // The headless CLI exports the same book.
     let cli_pdf = dir.join("cli.pdf");

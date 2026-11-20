@@ -54,6 +54,8 @@ pub struct ViewerSettings {
     pub trim_enabled: bool,
     pub color_mode: ColorMode,
     pub movement: MovementTuning,
+    /// Markdown reflows to the window rather than laying out as pages.
+    pub markdown_reflow: bool,
 }
 
 impl Default for ViewerSettings {
@@ -62,8 +64,13 @@ impl Default for ViewerSettings {
             trim_enabled: false,
             color_mode: ColorMode::Original,
             movement: MovementTuning::default(),
+            markdown_reflow: true,
         }
     }
+}
+
+fn reflow_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -111,6 +118,9 @@ struct StoredSettings {
     color_mode: StoredColorMode,
     #[serde(default)]
     movement: StoredMovement,
+    /// Added without a version bump: a file that lacks it reflows.
+    #[serde(default = "reflow_by_default")]
+    markdown_reflow: bool,
 }
 
 impl ViewerSettings {
@@ -126,6 +136,7 @@ impl ViewerSettings {
                 trim_enabled: stored.trim_enabled,
                 color_mode: stored.color_mode.into(),
                 movement: stored.movement.into(),
+                markdown_reflow: stored.markdown_reflow,
             },
             Some(_) => {
                 eprintln!("Liminaldoc Reader ignored settings written by a newer version");
@@ -171,6 +182,7 @@ fn write_settings_to_path(settings: ViewerSettings, path: &std::path::Path) -> s
         trim_enabled: settings.trim_enabled,
         color_mode: settings.color_mode.into(),
         movement: settings.movement.into(),
+        markdown_reflow: settings.markdown_reflow,
     };
     let Some(parent) = path.parent() else {
         return Ok(());
@@ -239,6 +251,7 @@ mod tests {
                     wheel_scale: 1.5,
                     kinetic_enabled: true,
                 },
+                markdown_reflow: false,
             },
             &path,
         )
@@ -252,6 +265,7 @@ mod tests {
         assert!(matches!(stored.color_mode, StoredColorMode::Night));
         assert_eq!(stored.movement.wheel_scale, 1.5);
         assert!(stored.movement.kinetic_enabled);
+        assert!(!stored.markdown_reflow);
     }
 
     #[test]
@@ -262,6 +276,8 @@ mod tests {
         assert_eq!(stored.version, 1);
         let movement: MovementTuning = stored.movement.into();
         assert_eq!(movement, MovementTuning::default());
+        // Files from before the Markdown flow setting reflow, the default.
+        assert!(stored.markdown_reflow);
     }
 
     #[test]

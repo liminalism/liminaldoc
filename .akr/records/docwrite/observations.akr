@@ -460,9 +460,31 @@ record docwrite.observation.reader-frame-sweep-and-open-costs/1 : observation {
     author "Claude"
 }
 
+record docwrite.observation.reader-markdown-page-inflation/1 : observation {
+    title "Reader Markdown page inflation came from hardened soft breaks and whole-block page breaks"
+    state verified
+    statement """
+        Before this pass the reader rendered every source newline as a line
+        break, gave tables equal columns, and moved any block that did not fit
+        whole to a fresh page (a heading reserved only one following line).
+        Hard-wrapped docs therefore doubled their line count and left large
+        page-bottom gaps. Reflowing soft breaks, measuring table columns by
+        content, flowing blocks into the remaining page with 2-line
+        orphan/widow control, and tightening theme spacing took the reader's
+        own docs from 135 to 98 pages (expanded-advice 43 to 33,
+        IMPLEMENTATION_MAP 4 to 2). Table-heavy files were dominated by
+        narrow equal columns wrapping code spans, not by vertical spacing.
+        See docs/benchmarks/2026-11-19-reader-markdown-pagination.md.
+        """
+    observed_at git:b4e0a17883414b14e323a732c7752cfdacf9b60d
+    method command
+    watches [ "crates/liminal-reader/src/document/markdown/**" ]
+    author "dk"
+}
+
 record docwrite.observation.reader-open-sniffs-content-first/1 : observation {
     title "Reader open classifies by content before extension"
-    state verified
+    state superseded
     statement """
         Document opening routed purely by extension at three gates (liminaldoc router, reader cli::is_markdown_path, app::open_document_engine), so a PDF with a wrong/missing suffix failed and text misnamed .pdf died in the PDF engine. Opening now classifies by content first (cli::classify_document_path: %PDF- magic scan, then text sniff, then extension), the launcher sniffs PDF magic before its extension check, and unknown binary keeps the PDF engine's honest parse error instead of rendering mojibake.
         """
@@ -473,6 +495,19 @@ record docwrite.observation.reader-open-sniffs-content-first/1 : observation {
         "crates/liminal-reader/src/app.rs",
         "crates/liminaldoc/src/main.rs"
     ]
+    author "dk"
+}
+
+record docwrite.observation.reader-open-sniffs-content-first/2 : observation {
+    title "Reader open classifies by content before extension"
+    state verified
+    statement """
+        Document opening routed purely by extension, so a PDF with a wrong/missing suffix failed and text misnamed .pdf died in the PDF engine. Opening classifies by content first (cli::classify_document_path: %PDF- magic scan, then text sniff, then extension) at both remaining gates, the reader CLI and app::open_document_engine; the separate liminaldoc launcher gate was removed with that wrapper in b4e0a17. Unknown binary keeps the PDF engine's honest parse error instead of rendering mojibake.
+        """
+    observed_at git:b4e0a17883414b14e323a732c7752cfdacf9b60d
+    method observation
+    watches [ "crates/liminal-reader/src/cli.rs", "crates/liminal-reader/src/app.rs" ]
+    supersedes [ @docwrite.observation.reader-open-sniffs-content-first/1 ]
     author "dk"
 }
 

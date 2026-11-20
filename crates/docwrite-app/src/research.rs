@@ -350,9 +350,8 @@ impl Editor {
                 }
             }
         }
-        research.words =
-            exprim::positioned_words(&research.session, research.page, width, height)
-                .unwrap_or_default();
+        research.words = exprim::positioned_words(&research.session, research.page, width, height)
+            .unwrap_or_default();
         research.raster = Some((research.page, width, height, bitmap));
     }
 

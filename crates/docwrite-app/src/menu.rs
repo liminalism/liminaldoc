@@ -92,6 +92,10 @@ pub struct FileMenu {
     /// Physical pixels per logical pixel when it was laid out.
     scale: f32,
     scroll: i32,
+    /// Wheel movement not yet a whole pixel. A trackpad reports less than
+    /// half a pixel at a time on a slow stroke; rounded each time, that
+    /// scrolled nothing.
+    scroll_carry: f64,
 }
 
 impl FileMenu {
@@ -110,6 +114,7 @@ impl FileMenu {
             h,
             scale,
             scroll: 0,
+            scroll_carry: 0.0,
         }
     }
 
@@ -263,7 +268,15 @@ impl Editor {
         self.menu = Some(menu);
     }
 
-    pub(crate) fn menu_scroll(&mut self, delta: f32) -> bool {
+    /// Whether a menu is open, and so takes the wheel.
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// Scroll the open menu by `delta` physical pixels, positive towards its
+    /// top, the way the wheel turns. Fractions are kept until they make a
+    /// pixel; what an end of the list refuses is dropped.
+    pub(crate) fn menu_scroll(&mut self, delta: f64) -> bool {
         let Some(menu) = self.menu.as_mut() else {
             return false;
         };
@@ -273,7 +286,14 @@ impl Editor {
             .map(|item| FileMenu::row_height(item, menu.scale))
             .sum::<i32>()
             + (8.0 * menu.scale) as i32;
-        menu.scroll = (menu.scroll - delta.round() as i32).clamp(0, (content - menu.h).max(0));
+        let max = (content - menu.h).max(0);
+        let exact = f64::from(menu.scroll) + menu.scroll_carry - delta;
+        let nearest = (exact + 0.5).floor().clamp(0.0, f64::from(max));
+        menu.scroll = nearest as i32;
+        menu.scroll_carry = (exact - nearest).clamp(-0.5, 0.5);
+        if (menu.scroll == 0 && exact < 0.0) || (menu.scroll == max && exact > f64::from(max)) {
+            menu.scroll_carry = 0.0;
+        }
         true
     }
     /// Tell the menu which files were opened recently, newest first. The

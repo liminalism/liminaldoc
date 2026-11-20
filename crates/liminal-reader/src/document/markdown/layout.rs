@@ -9,11 +9,14 @@
 //! reader's y-up page space on output, so the rest of the viewer (tiling,
 //! selection, search) sees Markdown pages exactly like PDF pages.
 //!
-//! Deliberate v1 limits, all noted where they bite: images render their alt
-//! text (the WPF fallback path), code has no syntax highlighting, link URLs
-//! are not validated here (the viewer allows only safe schemes at click
-//! time), and table columns share the content width equally instead of
-//! auto-sizing to content.
+//! [`MdFlow`] picks Letter pages or a reflowed column cut into seamless
+//! strips. Local images that decoded are set on lines of their own; any
+//! other image keeps the WPF fallback of its alt text.
+//!
+//! Deliberate limits, noted where they bite: code has no syntax
+//! highlighting, link URLs are not validated here (the viewer allows only
+//! safe schemes at click time), and an image inside running text is set on
+//! its own line rather than inline.
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Weight};
 
@@ -24,7 +27,7 @@ use super::theme::{
     BODY_SIZE, CELL_PAD_X, CELL_PAD_Y, CODE_BOTTOM, CODE_PAD_X, CODE_PAD_Y, CODE_SIZE, CODE_TOP,
     H1_TOP, HEADING_BOTTOM, HEADING_RULE_PADDING, HTML_SIZE, LIST_GAP, LIST_INDENT, MARGIN_X,
     MARGIN_Y, OTHER_HEADING_TOP, PAGE_HEIGHT, PAGE_WIDTH, PARAGRAPH_GAP, QUOTE_BAR, QUOTE_GAP,
-    QUOTE_PAD_Y, QUOTE_PADDING, RULE_BOTTOM, RULE_TOP, TABLE_GAP, TIGHT_PARAGRAPH_GAP,
+    QUOTE_PAD_Y, QUOTE_PADDING, RULE_BOTTOM, RULE_TOP, TABLE_GAP, TABLE_SIZE, TIGHT_PARAGRAPH_GAP,
     heading_size,
 };
 
@@ -32,6 +35,79 @@ use super::theme::{
 pub const CONTENT_WIDTH: f64 = PAGE_WIDTH - MARGIN_X * 2.0;
 /// Content height between the page margins.
 pub const CONTENT_HEIGHT: f64 = PAGE_HEIGHT - MARGIN_Y * 2.0;
+
+/// Side padding of reflowed text: the WPF viewer's `FlowDocument.PagePadding`.
+pub const REFLOW_MARGIN_X: f64 = 28.0;
+/// Space above the first and below the last reflowed line.
+pub const REFLOW_MARGIN_Y: f64 = 18.0;
+/// The narrowest measure reflow lays out at. A narrower window scrolls
+/// sideways rather than wrapping every word onto its own line.
+pub const REFLOW_MIN_WIDTH: f64 = 320.0;
+/// Reflowed text is one continuous column, cut into strips of about this
+/// height only because the viewer compiles, searches and caches per page.
+/// The strips sit edge to edge, so the cuts never show.
+pub const REFLOW_STRIP_HEIGHT: f64 = 1200.0;
+
+/// How a Markdown document is laid out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MdFlow {
+    /// Letter pages with margins, like a printed document.
+    Pages,
+    /// One column as wide as `width`, cut into seamless strips: the text
+    /// follows the window the way the WPF viewer's `FlowDocument` did.
+    Reflow { width: f64 },
+}
+
+impl MdFlow {
+    /// The page width this flow lays out at.
+    pub fn page_width(self) -> f64 {
+        match self {
+            Self::Pages => PAGE_WIDTH,
+            Self::Reflow { width } => width.max(REFLOW_MIN_WIDTH),
+        }
+    }
+
+    fn margin_x(self) -> f64 {
+        match self {
+            Self::Pages => MARGIN_X,
+            Self::Reflow { .. } => REFLOW_MARGIN_X,
+        }
+    }
+
+    /// The tallest an image may be drawn: a page's content in page mode,
+    /// where an image is never split, and a generous screenful in reflow.
+    fn max_image_height(self) -> f64 {
+        match self {
+            Self::Pages => CONTENT_HEIGHT,
+            Self::Reflow { .. } => REFLOW_STRIP_HEIGHT * 2.0,
+        }
+    }
+}
+
+/// A decoded image, ready to draw: premultiplied-free ARGB, one `u32` a
+/// pixel, row-major.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MdImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: std::sync::Arc<[u32]>,
+}
+
+impl std::fmt::Debug for MdImage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Pixels are not worth printing, and layout tests compare debug
+        // output: size alone identifies the image well enough.
+        formatter
+            .debug_struct("MdImage")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The document's images, decoded once at open and shared by every relayout,
+/// keyed by the URL exactly as the Markdown wrote it.
+pub type MdImages = std::collections::HashMap<String, std::sync::Arc<MdImage>>;
 
 /// A semantic ink, resolved against the tile's palette at raster time so a
 /// palette change never requires relayout.
@@ -120,6 +196,8 @@ pub struct MdLine {
     pub text: String,
     pub spans: Vec<MdSpan>,
     pub glyphs: Vec<MdGlyph>,
+    /// An image line: no text, and the image fills `x, top, width, height`.
+    pub image: Option<std::sync::Arc<MdImage>>,
 }
 
 /// A heading for the outline, in page space.
@@ -134,6 +212,15 @@ pub struct MdHeading {
 /// One laid page in page space (y-up).
 #[derive(Debug, Clone, Default)]
 pub struct MdPage {
+    /// Page size. Letter in page mode; in reflow the flow's width and the
+    /// strip's own height.
+    pub width: f64,
+    pub height: f64,
+    /// Where the page starts and ends in the document, as a top-level block
+    /// index plus the fraction of that block above the edge. Independent of
+    /// the flow, so a reading position survives a relayout.
+    pub start_position: f64,
+    pub end_position: f64,
     pub lines: Vec<MdLine>,
     /// Background fills: code blocks, table headers, rules, quote bars, grid.
     pub fills: Vec<(RectF, MdInk)>,
@@ -145,18 +232,14 @@ pub struct MdPage {
 /// Shaping context: the font database plus the embedded families.
 pub struct MdFonts {
     font_system: FontSystem,
-    regular: Option<String>,
-    bold: Option<String>,
-    mono: Option<String>,
+    families: crate::text::fonts::EmbeddedFamilies,
 }
 
 impl std::fmt::Debug for MdFonts {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("MdFonts")
-            .field("regular", &self.regular)
-            .field("bold", &self.bold)
-            .field("mono", &self.mono)
+            .field("families", &self.families)
             .finish_non_exhaustive()
     }
 }
@@ -171,9 +254,7 @@ impl MdFonts {
         let (font_system, families) = crate::text::fonts::font_system();
         Self {
             font_system,
-            regular: families.regular,
-            bold: families.bold,
-            mono: families.mono,
+            families,
         }
     }
 }
@@ -184,9 +265,46 @@ impl Default for MdFonts {
     }
 }
 
-/// Lay out a whole document into pages.
+/// Lay out a whole document into Letter pages, without images.
 pub fn layout_document(fonts: &mut MdFonts, blocks: &[Block]) -> Vec<MdPage> {
-    paginate(layout_blocks(fonts, blocks))
+    layout_document_flow(fonts, blocks, MdFlow::Pages, &MdImages::new())
+}
+
+/// Lay out a whole document in `flow`, drawing the images in `images`.
+pub fn layout_document_flow(
+    fonts: &mut MdFonts,
+    blocks: &[Block],
+    flow: MdFlow,
+    images: &MdImages,
+) -> Vec<MdPage> {
+    let frame = Frame::new(flow, images);
+    let frags = layout_blocks(fonts, blocks, &frame);
+    match flow {
+        MdFlow::Pages => paginate(frags),
+        MdFlow::Reflow { .. } => paginate_continuous(&frags, flow.page_width()),
+    }
+}
+
+/// What every block of one layout shares: where the measure sits, how tall
+/// an image may be, and the decoded images.
+#[derive(Clone, Copy)]
+struct Frame<'i> {
+    indent: f64,
+    width: f64,
+    max_image_height: f64,
+    images: &'i MdImages,
+}
+
+impl<'i> Frame<'i> {
+    fn new(flow: MdFlow, images: &'i MdImages) -> Self {
+        let margin = flow.margin_x();
+        Self {
+            indent: margin,
+            width: (flow.page_width() - margin * 2.0).max(1.0),
+            max_image_height: flow.max_image_height(),
+            images,
+        }
+    }
 }
 
 /// Documents with fewer top-level blocks than this are laid out on the
@@ -194,15 +312,17 @@ pub fn layout_document(fonts: &mut MdFonts, blocks: &[Block]) -> Vec<MdPage> {
 const PARALLEL_MIN_BLOCKS: usize = 48;
 
 /// Lay out one top-level block into its own fragment.
-fn layout_block_frag(fonts: &mut MdFonts, block: &Block) -> Frag {
+fn layout_block_frag(fonts: &mut MdFonts, block: &Block, frame: &Frame<'_>) -> Frag {
     let mut frag = Frag::default();
     Layer {
         fonts,
         frag: &mut frag,
-        indent: MARGIN_X,
-        width: CONTENT_WIDTH,
+        indent: frame.indent,
+        width: frame.width,
         muted: false,
         gap: PARAGRAPH_GAP,
+        max_image_height: frame.max_image_height,
+        images: frame.images,
     }
     .layout_block(block, true);
     frag
@@ -219,7 +339,7 @@ fn layout_block_frag(fonts: &mut MdFonts, block: &Block) -> Frag {
 /// sequential layout: each thread shapes against a clone of the same font
 /// database, and fragments are placed by block index rather than by the
 /// order in which they finished.
-fn layout_blocks(fonts: &mut MdFonts, blocks: &[Block]) -> Vec<Frag> {
+fn layout_blocks(fonts: &mut MdFonts, blocks: &[Block], frame: &Frame<'_>) -> Vec<Frag> {
     // `LIMINALDOC_MD_LAYOUT_THREADS` pins the worker count for benchmarks
     // and scaling experiments; it never changes the output.
     let workers = std::env::var("LIMINALDOC_MD_LAYOUT_THREADS")
@@ -231,14 +351,19 @@ fn layout_blocks(fonts: &mut MdFonts, blocks: &[Block]) -> Vec<Frag> {
                 .map_or(1, std::num::NonZeroUsize::get)
                 .min(8)
         });
-    layout_blocks_with(fonts, blocks, workers)
+    layout_blocks_with(fonts, blocks, workers, frame)
 }
 
-fn layout_blocks_with(fonts: &mut MdFonts, blocks: &[Block], workers: usize) -> Vec<Frag> {
+fn layout_blocks_with(
+    fonts: &mut MdFonts,
+    blocks: &[Block],
+    workers: usize,
+    frame: &Frame<'_>,
+) -> Vec<Frag> {
     if workers <= 1 || blocks.len() < PARALLEL_MIN_BLOCKS {
         return blocks
             .iter()
-            .map(|block| layout_block_frag(fonts, block))
+            .map(|block| layout_block_frag(fonts, block, frame))
             .collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -254,14 +379,14 @@ fn layout_blocks_with(fonts: &mut MdFonts, blocks: &[Block], workers: usize) -> 
                     let mut fonts = MdFonts::new();
                     let mut done = Vec::new();
                     while let Some(index) = claim() {
-                        done.push((index, layout_block_frag(&mut fonts, &blocks[index])));
+                        done.push((index, layout_block_frag(&mut fonts, &blocks[index], frame)));
                     }
                     done
                 })
             })
             .collect();
         while let Some(index) = claim() {
-            slots[index] = Some(layout_block_frag(fonts, &blocks[index]));
+            slots[index] = Some(layout_block_frag(fonts, &blocks[index], frame));
         }
         for helper in helpers {
             // A helper that panicked loses only its own fragments, which are
@@ -276,7 +401,9 @@ fn layout_blocks_with(fonts: &mut MdFonts, blocks: &[Block], workers: usize) -> 
     slots
         .into_iter()
         .enumerate()
-        .map(|(index, slot)| slot.unwrap_or_else(|| layout_block_frag(fonts, &blocks[index])))
+        .map(|(index, slot)| {
+            slot.unwrap_or_else(|| layout_block_frag(fonts, &blocks[index], frame))
+        })
         .collect()
 }
 
@@ -454,6 +581,16 @@ fn push_run(runs: &mut Vec<StyledRun>, run: StyledRun) {
     }
 }
 
+/// An indivisible vertical band of lines (such as a table row), including its
+/// full y-down vertical extent `[top, bottom)`.
+#[derive(Debug, Clone, Copy)]
+struct AtomicRow {
+    start_line: usize,
+    end_line: usize,
+    top: f64,
+    bottom: f64,
+}
+
 /// A laid fragment: one top-level block before pagination, in y-down
 /// coordinates relative to the fragment top.
 #[derive(Debug, Default)]
@@ -463,10 +600,108 @@ struct Frag {
     links: Vec<(RectF, MdLink)>,
     headings: Vec<MdHeadingDown>,
     height: f64,
-    /// Headings keep at least one following line on the same page.
+    /// Headings and section rules keep following content on the same page.
     keep_with_next: bool,
-    /// Line-index ranges that must not split across pages (table rows).
-    atomic: Vec<(usize, usize)>,
+    /// Indivisible line ranges (table rows) with their full row bounds.
+    atomic: Vec<AtomicRow>,
+    /// Table horizontal span `(x, width)` so split tables close their top border.
+    table_box: Option<(f64, f64)>,
+    /// Code block vertical padding when split across pages.
+    has_code_box: bool,
+    /// Quote block vertical padding when split across pages.
+    has_quote_box: bool,
+}
+
+impl Frag {
+    /// Leading empty margin above the first visible line or decoration.
+    /// Collapsed when a fragment is placed at the top of a fresh page.
+    fn leading_offset(&self) -> f64 {
+        let min_line = self
+            .lines
+            .iter()
+            .map(|line| line.top)
+            .fold(f64::INFINITY, f64::min);
+        let min_fill = self
+            .fills
+            .iter()
+            .map(|(rect, _)| rect.y)
+            .fold(f64::INFINITY, f64::min);
+        let lead = min_line.min(min_fill);
+        if lead.is_finite() && lead > 0.0 {
+            lead
+        } else {
+            0.0
+        }
+    }
+
+    /// Top y-down coordinate of a split slice starting at `start`.
+    fn slice_top(&self, start: usize, page_is_empty: bool) -> f64 {
+        if start == 0 {
+            return if page_is_empty {
+                self.leading_offset()
+            } else {
+                0.0
+            };
+        }
+        if let Some(row) = self.atomic.iter().find(|row| row.start_line == start) {
+            return row.top;
+        }
+        let min_top = self.lines[start..]
+            .iter()
+            .map(|line| line.top)
+            .fold(f64::INFINITY, f64::min);
+        if !min_top.is_finite() {
+            return 0.0;
+        }
+        let pad = if self.has_code_box {
+            CODE_PAD_Y
+        } else if self.has_quote_box {
+            QUOTE_PAD_Y
+        } else {
+            0.0
+        };
+        (min_top - pad).max(0.0)
+    }
+
+    /// Bottom y-down coordinate of a split slice `[start, end)`.
+    fn slice_bottom(&self, start: usize, end: usize) -> f64 {
+        if end >= self.lines.len() {
+            return self.height;
+        }
+        if let Some(row) = self.atomic.iter().rfind(|row| row.end_line == end) {
+            return row.bottom;
+        }
+        let max_bottom = self.lines[start..end]
+            .iter()
+            .map(|line| line.top + line.height)
+            .fold(0.0_f64, f64::max);
+        let pad = if self.has_code_box {
+            CODE_PAD_Y
+        } else if self.has_quote_box {
+            QUOTE_PAD_Y
+        } else {
+            0.0
+        };
+        (max_bottom + pad).min(self.height)
+    }
+
+    /// Minimum height required on a non-empty page to start this fragment
+    /// without leaving a 1-line orphan or an isolated table header row.
+    fn min_initial_height(&self) -> f64 {
+        if self.lines.is_empty() {
+            return self.height;
+        }
+        if !self.atomic.is_empty() {
+            if self.atomic.len() >= 2 && self.atomic[1].bottom <= CONTENT_HEIGHT * 0.5 {
+                return self.atomic[1].bottom;
+            }
+            return self.atomic[0].bottom;
+        }
+        if self.lines.len() >= 2 {
+            return self.slice_bottom(0, 2);
+        }
+        self.height
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -480,6 +715,19 @@ struct LaidLine {
     text: String,
     spans: Vec<MdSpan>,
     glyphs: Vec<MdGlyph>,
+    image: Option<std::sync::Arc<MdImage>>,
+}
+
+/// Breathing room above and below an image line.
+const IMAGE_GAP: f64 = 4.0;
+
+/// Whether an inline draws nothing: whitespace and line breaks.
+fn inline_is_blank(inline: &Inline) -> bool {
+    match inline {
+        Inline::Text(text) => text.trim().is_empty(),
+        Inline::Break => true,
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -490,10 +738,10 @@ struct MdHeadingDown {
     rect: RectF,
 }
 
-fn flip_rect(rect: RectF) -> RectF {
+fn flip_rect(rect: RectF, page_height: f64) -> RectF {
     RectF {
         x: rect.x,
-        y: PAGE_HEIGHT - rect.y - rect.height,
+        y: page_height - rect.y - rect.height,
         width: rect.width,
         height: rect.height,
     }
@@ -508,6 +756,8 @@ struct Layer<'a, 'f> {
     width: f64,
     muted: bool,
     gap: f64,
+    max_image_height: f64,
+    images: &'a MdImages,
 }
 
 impl Layer<'_, '_> {
@@ -526,18 +776,16 @@ impl Layer<'_, '_> {
     fn layout_block(&mut self, block: &Block, top_level: bool) {
         match block {
             Block::Heading { level, inlines } => self.layout_heading(*level, inlines, top_level),
-            Block::Paragraph(inlines) => {
-                self.layout_runs(inlines, BODY_SIZE, self.base(), self.gap);
-            }
-            Block::Quote(blocks) => self.layout_quote(blocks),
+            Block::Paragraph(inlines) => self.layout_paragraph(inlines),
+            Block::Quote(blocks) => self.layout_quote(blocks, top_level),
             Block::List {
                 ordered,
                 start,
                 items,
             } => {
-                self.layout_list(*ordered, *start, items);
+                self.layout_list(*ordered, *start, items, top_level);
             }
-            Block::Code { language: _, text } => self.layout_code(text),
+            Block::Code { language: _, text } => self.layout_code(text, top_level),
             Block::Table {
                 alignments,
                 head,
@@ -555,6 +803,9 @@ impl Layer<'_, '_> {
                     MdInk::Rule,
                 ));
                 self.frag.height = y + 1.0 + RULE_BOTTOM;
+                if top_level {
+                    self.frag.keep_with_next = true;
+                }
             }
             Block::Html(text) => {
                 let base = StyleBase {
@@ -610,8 +861,6 @@ impl Layer<'_, '_> {
             slug: slug(&title),
             rect: heading_rect,
         });
-        // Bold the heading spans explicitly: the base already marks them bold,
-        // and this keeps the record honest if the base ever changes.
         for line in &mut self.frag.lines[first_line..] {
             for span in &mut line.spans {
                 span.bold = true;
@@ -622,7 +871,10 @@ impl Layer<'_, '_> {
         }
     }
 
-    fn layout_quote(&mut self, blocks: &[Block]) {
+    fn layout_quote(&mut self, blocks: &[Block], top_level: bool) {
+        if top_level {
+            self.frag.has_quote_box = true;
+        }
         let start = self.cursor();
         self.frag.height = start + QUOTE_PAD_Y;
         let bar_x = self.indent;
@@ -631,26 +883,44 @@ impl Layer<'_, '_> {
         let outer_indent = std::mem::replace(&mut self.indent, inner_indent);
         let outer_width = std::mem::replace(&mut self.width, inner_width.max(1.0));
         let outer_muted = std::mem::replace(&mut self.muted, true);
-        for block in blocks {
+        let last_index = blocks.len().saturating_sub(1);
+        for (index, block) in blocks.iter().enumerate() {
+            let saved_gap = self.gap;
+            if index == last_index {
+                self.gap = 0.0;
+            }
             self.layout_block(block, false);
+            self.gap = saved_gap;
         }
         self.indent = outer_indent;
         self.width = outer_width;
         self.muted = outer_muted;
+        // Trim any trailing block gap added by a nested non-paragraph block so
+        // the quote bar's bottom padding matches its top padding.
+        if let Some(last_line) = self.frag.lines.last() {
+            let content_bottom = last_line.top + last_line.height;
+            if self.frag.height > content_bottom && self.frag.fills.is_empty() {
+                self.frag.height = content_bottom;
+            }
+        }
         self.frag.height += QUOTE_PAD_Y;
         self.frag.fills.push((
             RectF {
                 x: bar_x,
                 y: start,
                 width: QUOTE_BAR,
-                height: self.frag.height - start,
+                height: (self.frag.height - start).max(1.0),
             },
             MdInk::Rule,
         ));
-        self.frag.height += QUOTE_GAP;
+        if top_level {
+            self.frag.height += QUOTE_GAP;
+        } else {
+            self.frag.height += self.gap;
+        }
     }
 
-    fn layout_list(&mut self, ordered: bool, start: u64, items: &[Vec<Block>]) {
+    fn layout_list(&mut self, ordered: bool, start: u64, items: &[Vec<Block>], top_level: bool) {
         for (index, item) in items.iter().enumerate() {
             let marker = if ordered {
                 format!("{}. ", start.saturating_add(index as u64))
@@ -659,13 +929,32 @@ impl Layer<'_, '_> {
             };
             self.layout_list_item(&marker, item);
         }
-        self.frag.height += LIST_GAP;
+        if top_level {
+            self.frag.height += (LIST_GAP - TIGHT_PARAGRAPH_GAP).max(0.0);
+        }
     }
 
-    fn layout_list_item(&mut self, marker: &str, item: &[Block]) {
+    fn layout_list_item(&mut self, default_marker: &str, item: &[Block]) {
         let item_indent = self.indent;
+        // If the item begins with a task-list marker (`- [ ]` or `- [x]`),
+        // use the task checkbox as the item marker instead of drawing a
+        // redundant bullet in front of it.
+        let (marker_text, strip_leading_task) = match item.first() {
+            Some(Block::Paragraph(inlines)) => match inlines.first() {
+                Some(Inline::Task(checked)) => (
+                    if *checked {
+                        "\u{2611} ".to_owned()
+                    } else {
+                        "\u{2610} ".to_owned()
+                    },
+                    true,
+                ),
+                _ => (default_marker.to_owned(), false),
+            },
+            _ => (default_marker.to_owned(), false),
+        };
         let marker_run = StyledRun {
-            text: marker.to_owned(),
+            text: marker_text.clone(),
             bold: false,
             italic: false,
             strike: false,
@@ -675,38 +964,119 @@ impl Layer<'_, '_> {
             mono: false,
             link: None,
         };
+        let mut families = LayerFamilies::from_fonts(self.fonts);
+        let marker_shaped = shape_paragraph(
+            &mut self.fonts.font_system,
+            &mut families,
+            std::slice::from_ref(&marker_run),
+            BODY_SIZE,
+            self.width.max(1.0) as f32,
+        );
+        let measured_marker = marker_shaped
+            .first()
+            .map(|run| {
+                let glyph_end = run
+                    .glyphs
+                    .iter()
+                    .map(|g| f64::from(g.x + g.w))
+                    .fold(0.0_f64, f64::max);
+                f64::from(run.width).max(glyph_end)
+            })
+            .unwrap_or(0.0);
+        let hang = if measured_marker > 0.0 {
+            (measured_marker + 4.0)
+                .max(14.0)
+                .min((self.width * 0.35).max(14.0))
+        } else {
+            LIST_INDENT
+        };
+
         let mut first = true;
-        let mut hang = LIST_INDENT;
         for block in item {
             if first && let Block::Paragraph(inlines) = block {
-                let mut runs = vec![marker_run.clone()];
-                runs.extend(flatten_inlines(inlines, self.base()));
-                let before = self.frag.lines.len();
-                self.shape_runs(runs, BODY_SIZE, item_indent, self.width, 0.0);
-                // The hanging indent is measured, not guessed: wrapped lines
-                // start where the marker text ends.
-                if let Some(line) = self.frag.lines.get(before) {
-                    let marker_bytes = marker.len();
-                    let end = line
-                        .glyphs
-                        .iter()
-                        .filter(|glyph| glyph.start < marker_bytes)
-                        .map(|glyph| f64::from(glyph.x + glyph.w))
-                        .fold(0.0_f64, f64::max);
-                    if end > 0.0 {
-                        hang = end;
+                let content_inlines = if strip_leading_task && !inlines.is_empty() {
+                    &inlines[1..]
+                } else {
+                    inlines.as_slice()
+                };
+                let content_runs = flatten_inlines(content_inlines, self.base());
+                let content_width = (self.width - hang).max(1.0);
+                let content_shaped = shape_paragraph(
+                    &mut self.fonts.font_system,
+                    &mut families,
+                    &content_runs,
+                    BODY_SIZE,
+                    content_width as f32,
+                );
+                let mut y = self.cursor();
+                if content_shaped.is_empty() {
+                    for run in &marker_shaped {
+                        let line = run.clone().into_line(item_indent, y, BODY_SIZE);
+                        y += line.height;
+                        self.frag.lines.push(line);
                     }
-                    for line in &mut self.frag.lines[before + 1..] {
-                        line.x += hang;
+                } else {
+                    for (line_idx, run) in content_shaped.into_iter().enumerate() {
+                        if line_idx == 0
+                            && let Some(m_run) = marker_shaped.first()
+                        {
+                            let m_bytes = m_run.text.len();
+                            let mut combined_text = String::with_capacity(m_bytes + run.text.len());
+                            combined_text.push_str(&m_run.text);
+                            combined_text.push_str(&run.text);
+
+                            let mut combined_spans = Vec::with_capacity(1 + run.spans.len());
+                            for span in &m_run.spans {
+                                combined_spans.push(span.clone());
+                            }
+                            for span in run.spans {
+                                combined_spans.push(MdSpan {
+                                    start: span.start + m_bytes,
+                                    end: span.end + m_bytes,
+                                    ..span
+                                });
+                            }
+
+                            let mut combined_glyphs =
+                                Vec::with_capacity(m_run.glyphs.len() + run.glyphs.len());
+                            for glyph in &m_run.glyphs {
+                                combined_glyphs.push(glyph.clone());
+                            }
+                            let hang_f32 = hang as f32;
+                            for glyph in run.glyphs {
+                                combined_glyphs.push(MdGlyph {
+                                    start: glyph.start + m_bytes,
+                                    end: glyph.end + m_bytes,
+                                    x: glyph.x + hang_f32,
+                                    w: glyph.w,
+                                });
+                            }
+                            let combined = ShapedRun {
+                                text: combined_text,
+                                spans: combined_spans,
+                                glyphs: combined_glyphs,
+                                baseline: run.baseline.max(m_run.baseline),
+                                top: run.top.min(m_run.top),
+                                height: run.height.max(m_run.height),
+                                width: hang_f32 + run.width,
+                            };
+                            let line = combined.into_line(item_indent, y, BODY_SIZE);
+                            self.collect_link_runs(&line);
+                            y += line.height;
+                            self.frag.lines.push(line);
+                        } else {
+                            let line = run.into_line(item_indent + hang, y, BODY_SIZE);
+                            self.collect_link_runs(&line);
+                            y += line.height;
+                            self.frag.lines.push(line);
+                        }
                     }
                 }
-                self.frag.height += TIGHT_PARAGRAPH_GAP;
+                self.frag.height = y + TIGHT_PARAGRAPH_GAP;
                 first = false;
                 continue;
             }
             if first {
-                // An item that opens with a nested block still shows its
-                // marker on its own line, like the WPF virtualized path.
                 self.shape_runs(
                     vec![marker_run.clone()],
                     BODY_SIZE,
@@ -732,7 +1102,10 @@ impl Layer<'_, '_> {
         }
     }
 
-    fn layout_code(&mut self, text: &str) {
+    fn layout_code(&mut self, text: &str, top_level: bool) {
+        if top_level {
+            self.frag.has_code_box = true;
+        }
         let start = self.cursor() + CODE_TOP;
         self.frag.height = start + CODE_PAD_Y;
         let base = StyleBase {
@@ -765,6 +1138,134 @@ impl Layer<'_, '_> {
         self.frag.height += CODE_BOTTOM;
     }
 
+    fn measure_column_widths(
+        &mut self,
+        columns: usize,
+        head: &[Vec<Inline>],
+        rows: &[Vec<Vec<Inline>>],
+    ) -> Vec<f64> {
+        if columns <= 1 {
+            return vec![self.width];
+        }
+        let mut families = LayerFamilies::from_fonts(self.fonts);
+        let min_pad = CELL_PAD_X * 2.0 + 24.0;
+        let mut natural = vec![min_pad; columns];
+        let mut min_col = vec![min_pad.min(self.width / columns as f64); columns];
+        let probe_width = (self.width * 2.0).max(1200.0) as f32;
+
+        for column in 0..columns {
+            // Measure the header cell and up to the two longest body cells in
+            // this column to determine its natural unwrapped width.
+            let mut candidates: Vec<(&[Inline], bool)> = Vec::with_capacity(3);
+            if let Some(h) = head.get(column)
+                && !h.is_empty()
+            {
+                candidates.push((h.as_slice(), true));
+            }
+            let mut body_cells: Vec<(usize, &[Inline])> = rows
+                .iter()
+                .filter_map(|row| row.get(column))
+                .filter(|cell| !cell.is_empty())
+                .map(|cell| (plain_text(cell).len(), cell.as_slice()))
+                .collect();
+            body_cells.sort_by_key(|cell| std::cmp::Reverse(cell.0));
+            for (_, cell) in body_cells.into_iter().take(2) {
+                candidates.push((cell, false));
+            }
+            for (inlines, is_header) in candidates {
+                let base = StyleBase {
+                    bold: is_header,
+                    color: MdInk::Ink,
+                    mono: false,
+                };
+                let runs = flatten_inlines(inlines, base);
+                let shaped = shape_paragraph(
+                    &mut self.fonts.font_system,
+                    &mut families,
+                    &runs,
+                    TABLE_SIZE,
+                    probe_width,
+                );
+                for run in &shaped {
+                    let w = f64::from(run.width) + CELL_PAD_X * 2.0 + 2.0;
+                    natural[column] = natural[column].max(w);
+                    if is_header {
+                        // Prefer keeping short header titles unwrapped.
+                        min_col[column] = min_col[column].max(w.min(self.width * 0.35));
+                    }
+                }
+            }
+        }
+
+        let total_natural: f64 = natural.iter().sum();
+        if total_natural <= self.width {
+            let scale = self.width / total_natural.max(1.0);
+            return natural.into_iter().map(|w| w * scale).collect();
+        }
+
+        // Iterative water-filling: columns whose natural width is at most
+        // their fair share get their exact natural width (so narrow label/status
+        // columns never wrap and never waste space beyond what they need),
+        // while wider prose/code columns share the remaining measure.
+        let mut widths = vec![0.0_f64; columns];
+        let mut locked = vec![false; columns];
+        let mut remaining = self.width;
+        let weights: Vec<f64> = natural
+            .iter()
+            .map(|w| w.min(self.width).max(min_pad).powf(0.60))
+            .collect();
+
+        for _ in 0..columns {
+            let active_weight: f64 = (0..columns)
+                .filter(|&c| !locked[c])
+                .map(|c| weights[c])
+                .sum();
+            if active_weight <= 0.0 {
+                break;
+            }
+            let active_count = locked.iter().filter(|&&l| !l).count().max(1);
+            let equal_share = remaining / active_count as f64;
+            let mut any_locked = false;
+            for c in 0..columns {
+                if locked[c] {
+                    continue;
+                }
+                let weighted_share = remaining * (weights[c] / active_weight);
+                let threshold = weighted_share.max(equal_share * 0.90);
+                if natural[c] <= threshold {
+                    widths[c] = natural[c];
+                    remaining = (remaining - natural[c]).max(0.0);
+                    locked[c] = true;
+                    any_locked = true;
+                }
+            }
+            if !any_locked {
+                break;
+            }
+        }
+
+        let active_weight: f64 = (0..columns)
+            .filter(|&c| !locked[c])
+            .map(|c| weights[c])
+            .sum();
+        if active_weight > 0.0 {
+            for c in 0..columns {
+                if !locked[c] {
+                    widths[c] = (remaining * (weights[c] / active_weight)).max(min_col[c]);
+                }
+            }
+        }
+
+        let sum: f64 = widths.iter().sum();
+        if sum > 0.0 {
+            let scale = self.width / sum;
+            for w in &mut widths {
+                *w *= scale;
+            }
+        }
+        widths
+    }
+
     fn layout_table(
         &mut self,
         alignments: &[TableAlign],
@@ -778,17 +1279,30 @@ impl Layer<'_, '_> {
             .unwrap_or(0)
             .max(head.len())
             .max(1);
-        let column_width = self.width / columns as f64;
+        let column_widths = self.measure_column_widths(columns, head, rows);
+        let mut column_offsets = Vec::with_capacity(columns + 1);
+        let mut acc = 0.0;
+        for w in &column_widths {
+            column_offsets.push(acc);
+            acc += *w;
+        }
+        column_offsets.push(self.width);
+
         let table_x = self.indent;
         let table_top = self.cursor();
-        let mut row_ranges: Vec<(usize, usize)> = Vec::new();
+        self.frag.table_box = Some((table_x, self.width));
+        let mut atomic_rows: Vec<AtomicRow> = Vec::new();
+        let min_row_height =
+            f64::from(TABLE_SIZE * super::theme::LINE_HEIGHT_FACTOR) + CELL_PAD_Y * 2.0;
 
         let mut layout_row = |cells: &[Vec<Inline>], header: bool, layer: &mut Layer<'_, '_>| {
             let row_start_line = layer.frag.lines.len();
-            // Shape every cell, then align rows by the tallest cell.
+            let row_top = layer.cursor();
             let mut cell_lines: Vec<Vec<LaidLine>> = Vec::new();
             let mut row_height: f64 = 0.0;
             for column in 0..columns {
+                let col_width = column_widths[column];
+                let col_offset = column_offsets[column];
                 let inlines: Vec<Inline> = cells.get(column).map_or_else(
                     || vec![Inline::Text(String::new())],
                     |cell| {
@@ -810,14 +1324,14 @@ impl Layer<'_, '_> {
                     &mut layer.fonts.font_system,
                     &mut families,
                     &runs,
-                    BODY_SIZE,
-                    (column_width - CELL_PAD_X * 2.0).max(1.0) as f32,
+                    TABLE_SIZE,
+                    (col_width - CELL_PAD_X * 2.0).max(1.0) as f32,
                 );
                 let align = alignments.get(column).copied().unwrap_or(TableAlign::Left);
-                let cell_x = table_x + column as f64 * column_width + CELL_PAD_X;
-                let inner = (column_width - CELL_PAD_X * 2.0).max(0.0);
+                let cell_x = table_x + col_offset + CELL_PAD_X;
+                let inner = (col_width - CELL_PAD_X * 2.0).max(0.0);
                 let mut lines = Vec::new();
-                let mut y = layer.cursor() + CELL_PAD_Y;
+                let mut y = row_top + CELL_PAD_Y;
                 for run in shaped {
                     let run_width = f64::from(run.width);
                     let offset = match align {
@@ -825,29 +1339,36 @@ impl Layer<'_, '_> {
                         TableAlign::Center => ((inner - run_width) / 2.0).max(0.0),
                         TableAlign::Right => (inner - run_width).max(0.0),
                     };
-                    lines.push(run.into_line(cell_x + offset, y, BODY_SIZE));
-                    y += lines.last().map_or(0.0, |line: &LaidLine| line.height);
+                    let line = run.into_line(cell_x + offset, y, TABLE_SIZE);
+                    layer.collect_link_runs(&line);
+                    y += line.height;
+                    lines.push(line);
                 }
-                row_height = row_height.max(y - layer.cursor() + CELL_PAD_Y);
+                row_height = row_height.max(y - row_top + CELL_PAD_Y);
                 cell_lines.push(lines);
             }
-            row_height = row_height.max(BODY_SIZE as f64 * 1.35);
+            row_height = row_height.max(min_row_height);
             for lines in &cell_lines {
                 layer.frag.lines.extend(lines.iter().cloned());
             }
-            layer.frag.height += row_height;
+            layer.frag.height = row_top + row_height;
             if header {
                 layer.frag.fills.push((
                     RectF {
                         x: table_x,
-                        y: layer.cursor() - row_height,
+                        y: row_top,
                         width: layer.width,
                         height: row_height,
                     },
                     MdInk::TableHeaderBg,
                 ));
             }
-            row_ranges.push((row_start_line, layer.frag.lines.len()));
+            atomic_rows.push(AtomicRow {
+                start_line: row_start_line,
+                end_line: layer.frag.lines.len(),
+                top: row_top,
+                bottom: row_top + row_height,
+            });
         };
 
         if !head.is_empty() {
@@ -857,7 +1378,7 @@ impl Layer<'_, '_> {
             layout_row(row, false, self);
         }
 
-        // Grid: outer top/left plus per-cell right/bottom, like the WPF table.
+        // Grid: outer top/left plus per-cell right/bottom.
         let table_bottom = self.cursor();
         let mut grid: Vec<(RectF, MdInk)> = Vec::new();
         grid.push((
@@ -878,20 +1399,14 @@ impl Layer<'_, '_> {
             },
             MdInk::Rule,
         ));
-        let mut y = table_top;
-        for (start, end) in &row_ranges {
-            let row_bottom = self.frag.lines[*start..*end]
-                .iter()
-                .map(|line| line.top + line.height)
-                .fold(y, f64::max)
-                + CELL_PAD_Y;
+        for row in &atomic_rows {
             for column in 0..columns {
                 grid.push((
                     RectF {
-                        x: table_x + (column + 1) as f64 * column_width - 1.0,
-                        y,
+                        x: table_x + column_offsets[column + 1] - 1.0,
+                        y: row.top,
                         width: 1.0,
-                        height: row_bottom - y,
+                        height: row.bottom - row.top,
                     },
                     MdInk::Rule,
                 ));
@@ -899,19 +1414,107 @@ impl Layer<'_, '_> {
             grid.push((
                 RectF {
                     x: table_x,
-                    y: row_bottom - 1.0,
+                    y: row.bottom - 1.0,
                     width: self.width,
                     height: 1.0,
                 },
                 MdInk::Rule,
             ));
-            y = row_bottom;
         }
         // Grid paints beneath text and header fills.
         grid.extend(std::mem::take(&mut self.frag.fills));
         self.frag.fills = grid;
-        self.frag.atomic.extend(row_ranges);
+        self.frag.atomic.extend(atomic_rows);
         self.frag.height += TABLE_GAP;
+    }
+
+    /// A paragraph, with each image that decoded set on its own line at its
+    /// own size (no wider than the measure) and the text around it flowing
+    /// as usual. An image that did not decode keeps the WPF fallback: its
+    /// alt text, muted and italic, inline.
+    fn layout_paragraph(&mut self, inlines: &[Inline]) {
+        let mut text: Vec<Inline> = Vec::new();
+        let mut placed_image = false;
+        for inline in inlines {
+            let Some((image, link)) = self.decoded_image(inline) else {
+                text.push(inline.clone());
+                continue;
+            };
+            let pending = std::mem::take(&mut text);
+            if pending.iter().any(|inline| !inline_is_blank(inline)) {
+                self.layout_runs(&pending, BODY_SIZE, self.base(), TIGHT_PARAGRAPH_GAP);
+            }
+            self.layout_image(image, link);
+            placed_image = true;
+        }
+        if !placed_image {
+            self.layout_runs(&text, BODY_SIZE, self.base(), self.gap);
+            return;
+        }
+        if text.iter().any(|inline| !inline_is_blank(inline)) {
+            self.layout_runs(&text, BODY_SIZE, self.base(), self.gap);
+        } else {
+            self.frag.height += self.gap;
+        }
+    }
+
+    /// The decoded image an inline stands for, and the link around it when
+    /// the image is the whole of a link (`[![badge](b.png)](url)`).
+    fn decoded_image(&self, inline: &Inline) -> Option<(std::sync::Arc<MdImage>, Option<MdLink>)> {
+        match inline {
+            Inline::Image { url, .. } => self.images.get(url).cloned().map(|image| (image, None)),
+            Inline::Link { url, children, .. } => {
+                let mut meaningful = children.iter().filter(|child| !inline_is_blank(child));
+                let only = meaningful.next()?;
+                if meaningful.next().is_some() {
+                    return None;
+                }
+                let Inline::Image { url: source, .. } = only else {
+                    return None;
+                };
+                let image = self.images.get(source).cloned()?;
+                Some((image, Some(MdLink::from_url(url))))
+            }
+            _ => None,
+        }
+    }
+
+    /// Place one image on a line of its own at the cursor. Its natural size
+    /// is its pixel size at 96 dpi, as the WPF viewer drew it; it shrinks to
+    /// the measure and to [`Layer::max_image_height`], never grows.
+    fn layout_image(&mut self, image: std::sync::Arc<MdImage>, link: Option<MdLink>) {
+        let natural_width = f64::from(image.width.max(1));
+        let natural_height = f64::from(image.height.max(1));
+        let scale = (self.width / natural_width)
+            .min(self.max_image_height / natural_height)
+            .min(1.0);
+        let width = (natural_width * scale).max(1.0);
+        let height = (natural_height * scale).max(1.0);
+        let top = self.cursor() + IMAGE_GAP;
+        if let Some(link) = link {
+            self.frag.links.push((
+                RectF {
+                    x: self.indent,
+                    y: top,
+                    width,
+                    height,
+                },
+                link,
+            ));
+        }
+        self.frag.lines.push(LaidLine {
+            x: self.indent,
+            baseline: top + height,
+            top,
+            height,
+            width,
+            size: BODY_SIZE,
+            text: String::new(),
+            spans: Vec::new(),
+            glyphs: Vec::new(),
+            image: Some(image),
+        });
+        self.frag.height = top + height + IMAGE_GAP;
     }
 
     /// Shape inline runs into laid lines at the cursor, then advance by the
@@ -990,22 +1593,19 @@ impl Layer<'_, '_> {
 /// The family names a shaping call needs, cloned out of [`MdFonts`] so the
 /// `Attrs` borrows below never alias the font-system borrow.
 struct LayerFamilies {
-    regular: Option<String>,
-    bold: Option<String>,
-    mono: Option<String>,
+    families: crate::text::fonts::EmbeddedFamilies,
 }
 
 impl LayerFamilies {
     fn from_fonts(fonts: &MdFonts) -> Self {
         Self {
-            regular: fonts.regular.clone(),
-            bold: fonts.bold.clone(),
-            mono: fonts.mono.clone(),
+            families: fonts.families.clone(),
         }
     }
 }
 
 /// One shaped run: a wrapped visual line with run-relative byte offsets.
+#[derive(Clone)]
 struct ShapedRun {
     text: String,
     spans: Vec<MdSpan>,
@@ -1028,6 +1628,7 @@ impl ShapedRun {
             text: self.text,
             spans: self.spans,
             glyphs: self.glyphs,
+            image: None,
         }
     }
 }
@@ -1050,13 +1651,7 @@ fn shape_paragraph(
     let mut line_spans: Vec<MdSpan> = Vec::new();
     let mut offset = 0usize;
     for run in runs {
-        let family = if run.mono {
-            families.mono.as_deref().or(families.regular.as_deref())
-        } else if run.bold {
-            families.bold.as_deref().or(families.regular.as_deref())
-        } else {
-            families.regular.as_deref()
-        };
+        let family = families.families.select(run.mono, run.bold, run.italic);
         let attrs = Attrs::new()
             .family(match family {
                 Some(name) => Family::Name(name),
@@ -1110,6 +1705,19 @@ fn shape_paragraph(
         // `LayoutRun.text` is the whole buffer line, not the run's fragment:
         // the visible portion is exactly what the run's glyphs cover.
         if run.glyphs.is_empty() {
+            // Preserve intentional blank lines inside multi-line blocks (such
+            // as blank lines between functions in a code block).
+            if line_starts.len() > 1 {
+                shaped.push(ShapedRun {
+                    text: String::new(),
+                    spans: Vec::new(),
+                    glyphs: Vec::new(),
+                    baseline: run.line_y,
+                    top: run.line_top,
+                    height: run.line_height,
+                    width: 0.0,
+                });
+            }
             continue;
         }
         let base = run
@@ -1162,6 +1770,27 @@ fn shape_paragraph(
     shaped
 }
 
+/// Minimum height after `frags[index]` that must also fit on the current page
+/// so a `keep_with_next` chain (headings/rules) is never orphaned at the bottom
+/// of a page before the following content block starts.
+fn keep_next_required(frags: &[Frag], index: usize) -> f64 {
+    if !frags[index].keep_with_next {
+        return 0.0;
+    }
+    let mut required = 0.0;
+    let mut cursor = index + 1;
+    while let Some(next) = frags.get(cursor) {
+        if next.keep_with_next {
+            required += next.height;
+            cursor += 1;
+        } else {
+            required += next.min_initial_height();
+            break;
+        }
+    }
+    required.min(CONTENT_HEIGHT * 0.65)
+}
+
 /// Paginate fragments into y-up pages.
 fn paginate(frags: Vec<Frag>) -> Vec<MdPage> {
     let mut pages: Vec<MdPage> = Vec::new();
@@ -1169,75 +1798,280 @@ fn paginate(frags: Vec<Frag>) -> Vec<MdPage> {
     let mut index = 0;
     while index < frags.len() {
         let frag = &frags[index];
-        let remaining = CONTENT_HEIGHT - (current.height - MARGIN_Y);
-        // A heading keeps at least one following line on its page.
-        let keep_next_extra = if frag.keep_with_next {
-            frags
-                .get(index + 1)
-                .and_then(|next| next.lines.first())
-                .map_or(0.0, |line| line.height.min(BODY_SIZE as f64 * 1.35))
+        let remaining = current.remaining_height();
+        let lead = if current.is_empty() {
+            frag.leading_offset()
         } else {
             0.0
         };
-        if frag.height + keep_next_extra <= remaining {
-            current.push_frag(frag, 0, frag.lines.len());
+        let effective_height = (frag.height - lead).max(0.0);
+        let keep_next_extra = keep_next_required(&frags, index);
+
+        if effective_height + keep_next_extra <= remaining {
+            current.push_frag(index, frag, 0, frag.lines.len());
             index += 1;
             continue;
         }
-        if current.is_empty() {
-            // Even a fresh page cannot hold it whole; split across pages.
-            if frag.lines.is_empty() {
-                current.push_frag(frag, 0, 0);
-                index += 1;
+
+        // A heading or rule whose keep-with-next lookahead does not fit on a
+        // non-empty page moves whole to the top of the next page.
+        if frag.keep_with_next && !current.is_empty() {
+            pages.push(current.finish(PAGE_WIDTH, PAGE_HEIGHT));
+            current = MdPageDown::default();
+            continue;
+        }
+
+        if frag.lines.is_empty() {
+            if !current.is_empty() && effective_height > remaining {
+                pages.push(current.finish(PAGE_WIDTH, PAGE_HEIGHT));
+                current = MdPageDown::default();
+            }
+            current.push_frag(index, frag, 0, 0);
+            index += 1;
+            continue;
+        }
+
+        // Flow splittable content blocks across the remaining space of the
+        // current page before breaking to a new page, provided at least a
+        // valid initial slice (no 1-line orphan or lone table header) fits.
+        if !current.is_empty() {
+            let first_end = split_end(frag, 0, remaining, false);
+            if first_end == 0 {
+                pages.push(current.finish(PAGE_WIDTH, PAGE_HEIGHT));
+                current = MdPageDown::default();
                 continue;
             }
-            let mut start = 0;
-            while start < frag.lines.len() {
-                let room = CONTENT_HEIGHT - (current.height - MARGIN_Y);
-                let end = split_end(frag, start, room);
-                current.push_frag(frag, start, end);
-                start = end;
-                if start < frag.lines.len() {
-                    pages.push(current.finish());
-                    current = MdPageDown::default();
-                }
-            }
-            index += 1;
-        } else {
-            pages.push(current.finish());
-            current = MdPageDown::default();
         }
+
+        let mut start = 0;
+        while start < frag.lines.len() {
+            let room = current.remaining_height();
+            let end = split_end(frag, start, room, current.is_empty());
+            if end <= start {
+                pages.push(current.finish(PAGE_WIDTH, PAGE_HEIGHT));
+                current = MdPageDown::default();
+                continue;
+            }
+            current.push_frag(index, frag, start, end);
+            start = end;
+            if start < frag.lines.len() {
+                pages.push(current.finish(PAGE_WIDTH, PAGE_HEIGHT));
+                current = MdPageDown::default();
+            }
+        }
+        index += 1;
     }
     if !current.is_empty() {
-        pages.push(current.finish());
+        pages.push(current.finish(PAGE_WIDTH, PAGE_HEIGHT));
     }
     if pages.is_empty() {
-        pages.push(MdPage::default());
+        pages.push(MdPage {
+            width: PAGE_WIDTH,
+            height: PAGE_HEIGHT,
+            ..MdPage::default()
+        });
     }
     pages
 }
 
-/// Last line index (exclusive) of a fragment that fits in `room`, honoring
-/// atomic ranges unless a single range alone overflows the page.
-fn split_end(frag: &Frag, start: usize, room: f64) -> usize {
-    let base = frag.lines.get(start).map_or(0.0, |line| line.top);
+/// Lay fragments into one continuous column and cut it into strips.
+///
+/// Nothing moves: every fragment sits exactly where the one before it ended,
+/// with no keep-with-next, widow or page-break rules, because nobody will
+/// ever see a page. The strips exist only for the viewer's per-page compile,
+/// search and tile caches. A cut is made only where no line (text or image)
+/// straddles it, so each line belongs to exactly one strip; fills such as
+/// code backgrounds and quote bars are clipped at the cut and continue on
+/// the next strip, which the viewer places edge to edge.
+fn paginate_continuous(frags: &[Frag], page_width: f64) -> Vec<MdPage> {
+    // Fragment origins in the column, collapsing the first one's lead the way
+    // a fresh page does.
+    let mut origins = Vec::with_capacity(frags.len());
+    let mut cursor = REFLOW_MARGIN_Y;
+    for (index, frag) in frags.iter().enumerate() {
+        let lead = if index == 0 {
+            frag.leading_offset()
+        } else {
+            0.0
+        };
+        let origin = cursor - lead;
+        origins.push(origin);
+        cursor = origin + frag.height;
+    }
+    let total = (cursor + REFLOW_MARGIN_Y).max(REFLOW_MARGIN_Y * 2.0);
+
+    // Where the column may be cut: at the top of a line that no earlier line
+    // still overlaps.
+    let mut spans: Vec<(f64, f64)> = frags
+        .iter()
+        .zip(&origins)
+        .flat_map(|(frag, origin)| {
+            frag.lines
+                .iter()
+                .map(move |line| (origin + line.top, origin + line.top + line.height))
+        })
+        .collect();
+    spans.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let mut cuts = vec![0.0];
+    let mut reach = f64::NEG_INFINITY;
+    for (top, bottom) in spans {
+        let last = cuts.last().copied().unwrap_or(0.0);
+        if reach <= top + 0.01 && top - last >= REFLOW_STRIP_HEIGHT && total - top > 1.0 {
+            cuts.push(top);
+        }
+        reach = reach.max(bottom);
+    }
+    cuts.push(total);
+
+    // A column y as a reading position: block index plus fraction.
+    let position_at = |y: f64| -> f64 {
+        if frags.is_empty() {
+            return 0.0;
+        }
+        let index = origins
+            .partition_point(|origin| *origin <= y)
+            .saturating_sub(1);
+        let height = frags[index].height.max(1.0);
+        index as f64 + ((y - origins[index]) / height).clamp(0.0, 1.0)
+    };
+
+    let mut pages = Vec::with_capacity(cuts.len() - 1);
+    for window in cuts.windows(2) {
+        let (top, bottom) = (window[0], window[1]);
+        let mut strip = MdPageDown::default();
+        for (frag, origin) in frags.iter().zip(&origins) {
+            if origin + frag.height < top {
+                continue;
+            }
+            if *origin > bottom {
+                break;
+            }
+            let dy = origin - top;
+            for line in &frag.lines {
+                let line_top = origin + line.top;
+                if line_top >= top && line_top < bottom {
+                    let mut moved = line.clone();
+                    moved.top += dy;
+                    moved.baseline += dy;
+                    strip.lines.push(moved);
+                }
+            }
+            let column = |rect: RectF| RectF {
+                y: rect.y + origin,
+                ..rect
+            };
+            for (rect, ink) in &frag.fills {
+                if let Some(clipped) = clip_vertical(column(*rect), top, bottom, -top) {
+                    strip.fills.push((clipped, *ink));
+                }
+            }
+            for (rect, link) in &frag.links {
+                if let Some(clipped) = clip_vertical(column(*rect), top, bottom, -top) {
+                    strip.links.push((clipped, link.clone()));
+                }
+            }
+            for heading in &frag.headings {
+                let heading_top = origin + heading.rect.y;
+                if heading_top >= top && heading_top < bottom {
+                    strip.headings.push(MdHeadingDown {
+                        title: heading.title.clone(),
+                        level: heading.level,
+                        slug: heading.slug.clone(),
+                        rect: RectF {
+                            y: heading_top - top,
+                            ..heading.rect
+                        },
+                    });
+                }
+            }
+        }
+        strip.start_position = Some(position_at(top));
+        strip.end_position = position_at(bottom);
+        pages.push(strip.finish(page_width, bottom - top));
+    }
+    pages
+}
+
+/// Last line index (exclusive) of `frag` starting at `start` that fits in
+/// `room`, honoring atomic table rows and widow/orphan constraints. Returns
+/// `start` (0 when `start == 0`) if `!page_is_empty` and not even the minimum
+/// initial chunk fits.
+fn split_end(frag: &Frag, start: usize, room: f64, page_is_empty: bool) -> usize {
+    if !frag.atomic.is_empty() {
+        let Some(first_row_idx) = frag.atomic.iter().position(|r| r.start_line >= start) else {
+            return frag.lines.len();
+        };
+        let base_y = frag.slice_top(start, page_is_empty);
+        let mut last_fit_row: Option<usize> = None;
+        for (idx, row) in frag.atomic.iter().enumerate().skip(first_row_idx) {
+            if row.bottom - base_y <= room {
+                last_fit_row = Some(idx);
+            } else {
+                break;
+            }
+        }
+        if start == 0 && !page_is_empty {
+            let min_row_idx = if frag.atomic.len() >= 2
+                && frag.atomic[1].bottom - base_y <= CONTENT_HEIGHT * 0.5
+            {
+                1
+            } else {
+                0
+            };
+            match last_fit_row {
+                Some(idx) if idx >= min_row_idx => return frag.atomic[idx].end_line,
+                _ => return 0,
+            }
+        }
+        if let Some(idx) = last_fit_row {
+            return frag.atomic[idx].end_line;
+        }
+        if !page_is_empty {
+            return start;
+        }
+        // Even a single atomic row on a fresh page is taller than CONTENT_HEIGHT;
+        // advance by that row (or fall through if needed).
+        return frag.atomic[first_row_idx].end_line.max(start + 1);
+    }
+
+    let base_y = frag.slice_top(start, page_is_empty);
+    let split_pad = if frag.has_code_box {
+        CODE_PAD_Y
+    } else if frag.has_quote_box {
+        QUOTE_PAD_Y
+    } else {
+        0.0
+    };
     let mut end = start;
     for (line_index, line) in frag.lines.iter().enumerate().skip(start) {
-        if line.top + line.height - base > room && line_index > start {
+        let extra_pad = if line_index + 1 < frag.lines.len() {
+            split_pad
+        } else {
+            0.0
+        };
+        if line.top + line.height + extra_pad - base_y > room {
             break;
         }
         end = line_index + 1;
     }
-    if end == start && start < frag.lines.len() {
+
+    let remaining_lines = frag.lines.len().saturating_sub(start);
+    let placed = end.saturating_sub(start);
+    if !page_is_empty {
+        let min_orphan = if remaining_lines >= 2 { 2 } else { 1 };
+        if placed < min_orphan {
+            return start;
+        }
+    } else if placed == 0 && start < frag.lines.len() {
         end = start + 1;
     }
-    // Pull the break back out of atomic ranges (table rows) when the page
-    // still holds something; a range taller than the page splits anyway.
-    for (range_start, range_end) in &frag.atomic {
-        if *range_start < end && end < *range_end && *range_start > start {
-            end = *range_start;
-        }
+
+    // Widow prevention: avoid leaving a single line of a multi-line block at
+    // the top of the next page when the current slice holds 3+ lines.
+    if end < frag.lines.len() && frag.lines.len() - end == 1 && end.saturating_sub(start) >= 3 {
+        end -= 1;
     }
+
     end
 }
 
@@ -1249,6 +2083,9 @@ struct MdPageDown {
     links: Vec<(RectF, MdLink)>,
     headings: Vec<MdHeadingDown>,
     height: f64,
+    /// Reading positions of the first and last content placed.
+    start_position: Option<f64>,
+    end_position: f64,
 }
 
 impl MdPageDown {
@@ -1256,27 +2093,53 @@ impl MdPageDown {
         self.lines.is_empty() && self.fills.is_empty()
     }
 
+    fn remaining_height(&self) -> f64 {
+        if self.is_empty() {
+            CONTENT_HEIGHT
+        } else {
+            (MARGIN_Y + CONTENT_HEIGHT - self.height).max(0.0)
+        }
+    }
+
     /// Append fragment lines `[start, end)` at the cursor, clipping fills,
-    /// links, and headings to the kept line range. Line-less fragments
+    /// links, and headings to the kept slice range. Line-less fragments
     /// (rules) carry only fills and are placed whole.
-    fn push_frag(&mut self, frag: &Frag, start: usize, end: usize) {
+    fn push_frag(&mut self, index: usize, frag: &Frag, start: usize, end: usize) {
+        let page_was_empty = self.is_empty();
+        let (from, to) = if frag.lines.is_empty() || (start == 0 && end >= frag.lines.len()) {
+            (0.0, 1.0)
+        } else {
+            let height = frag.height.max(1.0);
+            (
+                (frag.slice_top(start, page_was_empty) / height).clamp(0.0, 1.0),
+                (frag.slice_bottom(start, end.min(frag.lines.len())) / height).clamp(0.0, 1.0),
+            )
+        };
+        self.start_position.get_or_insert(index as f64 + from);
+        self.end_position = index as f64 + to;
         let origin = self.height_or_top();
         if frag.lines.is_empty() {
+            let lead = if page_was_empty {
+                frag.leading_offset()
+            } else {
+                0.0
+            };
+            let dy = origin - lead;
             for (rect, ink) in &frag.fills {
-                self.fills.push((shift_rect(*rect, origin), *ink));
+                self.fills.push((shift_rect(*rect, dy), *ink));
             }
             for (rect, link) in &frag.links {
-                self.links.push((shift_rect(*rect, origin), link.clone()));
+                self.links.push((shift_rect(*rect, dy), link.clone()));
             }
             for heading in &frag.headings {
                 self.headings.push(MdHeadingDown {
                     title: heading.title.clone(),
                     level: heading.level,
                     slug: heading.slug.clone(),
-                    rect: shift_rect(heading.rect, origin),
+                    rect: shift_rect(heading.rect, dy),
                 });
             }
-            self.height = origin + frag.height;
+            self.height = origin + (frag.height - lead).max(0.0);
             return;
         }
         if start >= end {
@@ -1284,23 +2147,15 @@ impl MdPageDown {
         }
         let end = end.min(frag.lines.len());
         let whole = start == 0 && end == frag.lines.len();
-        // Whole fragments keep their internal margins; a split restarts its
-        // kept lines at the page top.
-        let frag_base = if whole {
-            0.0
-        } else {
-            frag.lines.get(start).map_or(0.0, |line| line.top)
-        };
-        let dy = origin - frag_base;
+        let slice_top = frag.slice_top(start, page_was_empty);
+        let slice_bottom = frag.slice_bottom(start, end);
+        let dy = origin - slice_top;
         for line in &frag.lines[start..end] {
             let mut moved = line.clone();
             moved.top += dy;
             moved.baseline += dy;
             self.lines.push(moved);
         }
-        // Whole-fragment placement shifts decorations untouched: clipping them
-        // to the kept lines' extent would trim block pads (code backgrounds,
-        // quote pads, table borders). Only a real page split clips.
         if whole {
             for (rect, ink) in &frag.fills {
                 self.fills.push((shift_rect(*rect, dy), *ink));
@@ -1316,26 +2171,34 @@ impl MdPageDown {
                     rect: shift_rect(heading.rect, dy),
                 });
             }
-            self.height = origin + frag.height;
+            self.height = origin + (slice_bottom - slice_top).max(0.0);
             return;
         }
-        let top = frag.lines.get(start).map_or(0.0, |line| line.top);
-        let bottom = frag
-            .lines
-            .get(end.saturating_sub(1))
-            .map_or(top, |line| line.top + line.height);
+        if start > 0
+            && let Some((table_x, table_width)) = frag.table_box
+        {
+            self.fills.push((
+                RectF {
+                    x: table_x,
+                    y: origin,
+                    width: table_width,
+                    height: 1.0,
+                },
+                MdInk::Rule,
+            ));
+        }
         for (rect, ink) in &frag.fills {
-            if let Some(clipped) = clip_vertical(*rect, top, bottom, dy) {
+            if let Some(clipped) = clip_vertical(*rect, slice_top, slice_bottom, dy) {
                 self.fills.push((clipped, *ink));
             }
         }
         for (rect, link) in &frag.links {
-            if let Some(clipped) = clip_vertical(*rect, top, bottom, dy) {
+            if let Some(clipped) = clip_vertical(*rect, slice_top, slice_bottom, dy) {
                 self.links.push((clipped, link.clone()));
             }
         }
         for heading in &frag.headings {
-            if let Some(clipped) = clip_vertical(heading.rect, top, bottom, dy) {
+            if let Some(clipped) = clip_vertical(heading.rect, slice_top, slice_bottom, dy) {
                 self.headings.push(MdHeadingDown {
                     title: heading.title.clone(),
                     level: heading.level,
@@ -1344,12 +2207,7 @@ impl MdPageDown {
                 });
             }
         }
-        let frag_bottom = if end < frag.lines.len() {
-            bottom
-        } else {
-            frag.height
-        };
-        self.height = origin + (frag_bottom - frag_base);
+        self.height = origin + (slice_bottom - slice_top).max(0.0);
     }
 
     fn height_or_top(&self) -> f64 {
@@ -1360,32 +2218,38 @@ impl MdPageDown {
         }
     }
 
-    fn finish(self) -> MdPage {
+    fn finish(self, page_width: f64, page_height: f64) -> MdPage {
         // Edge flips, not box flips: a y-down top edge T becomes the y-up top
-        // edge PAGE_HEIGHT - T (larger y is higher in y-up). RectF fills below
+        // edge page_height - T (larger y is higher in y-up). RectF fills below
         // keep the codebase convention where RectF.y is the y-up bottom edge.
         let flip_line = |line: LaidLine| MdLine {
             x: line.x,
-            baseline: PAGE_HEIGHT - line.baseline,
-            top: PAGE_HEIGHT - line.top,
+            baseline: page_height - line.baseline,
+            top: page_height - line.top,
             height: line.height,
             width: line.width,
             size: line.size,
             text: line.text,
             spans: line.spans,
             glyphs: line.glyphs,
+            image: line.image,
         };
+        let start_position = self.start_position.unwrap_or(self.end_position);
         MdPage {
+            width: page_width,
+            height: page_height,
+            start_position,
+            end_position: self.end_position.max(start_position),
             lines: self.lines.into_iter().map(flip_line).collect(),
             fills: self
                 .fills
                 .into_iter()
-                .map(|(rect, ink)| (flip_rect(rect), ink))
+                .map(|(rect, ink)| (flip_rect(rect, page_height), ink))
                 .collect(),
             links: self
                 .links
                 .into_iter()
-                .map(|(rect, link)| (flip_rect(rect), link))
+                .map(|(rect, link)| (flip_rect(rect, page_height), link))
                 .collect(),
             headings: self
                 .headings
@@ -1394,7 +2258,7 @@ impl MdPageDown {
                     title: heading.title,
                     level: heading.level,
                     slug: heading.slug,
-                    rect: flip_rect(heading.rect),
+                    rect: flip_rect(heading.rect, page_height),
                 })
                 .collect(),
         }
@@ -1458,9 +2322,11 @@ mod tests {
         let blocks = parse_markdown(&source);
         assert!(blocks.len() >= PARALLEL_MIN_BLOCKS);
         let mut fonts = MdFonts::new();
-        let sequential = paginate(layout_blocks_with(&mut fonts, &blocks, 1));
-        let parallel = paginate(layout_blocks_with(&mut fonts, &blocks, 4));
-        let again = paginate(layout_blocks_with(&mut fonts, &blocks, 3));
+        let images = MdImages::new();
+        let frame = Frame::new(MdFlow::Pages, &images);
+        let sequential = paginate(layout_blocks_with(&mut fonts, &blocks, 1, &frame));
+        let parallel = paginate(layout_blocks_with(&mut fonts, &blocks, 4, &frame));
+        let again = paginate(layout_blocks_with(&mut fonts, &blocks, 3, &frame));
         assert_eq!(sequential.len(), parallel.len());
         assert_eq!(format!("{sequential:?}"), format!("{parallel:?}"));
         assert_eq!(format!("{sequential:?}"), format!("{again:?}"));
@@ -1600,5 +2466,257 @@ mod tests {
             1,
             "body cell rendered once: {text:?}"
         );
+    }
+
+    #[test]
+    fn large_blocks_flow_onto_the_heading_page_instead_of_stranding_the_heading() {
+        let mut source = String::from("# Overview\n\nIntroductory sentence before the list.\n\n");
+        for i in 1..=60 {
+            source.push_str(&format!(
+                "- Item {i}: detailed description that fills a full line of the list on the page.\n"
+            ));
+        }
+        let pages = laid(&source);
+        assert!(
+            pages[0].lines.len() >= 20,
+            "page 0 must hold the heading, intro, and the first chunk of the list, got {} lines",
+            pages[0].lines.len()
+        );
+        assert!(
+            pages.len() <= 2,
+            "60 single-line list items plus heading should fit in 2 pages, got {}",
+            pages.len()
+        );
+    }
+
+    #[test]
+    fn wrapped_list_items_stay_within_the_right_margin() {
+        let source = "- A long bullet item with enough words and [a link](https://example.com) on the second line so it wraps across the page measure at least twice without overflowing the right margin.\n";
+        let pages = laid(source);
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].lines.len() >= 2);
+        let right_edge = MARGIN_X + CONTENT_WIDTH + 2.0;
+        for line in &pages[0].lines {
+            assert!(
+                line.x + line.width <= right_edge,
+                "wrapped list line overflowed right margin ({} + {} > {}): {:?}",
+                line.x,
+                line.width,
+                right_edge,
+                line.text
+            );
+        }
+        assert_eq!(pages[0].links.len(), 1);
+    }
+
+    #[test]
+    fn tables_size_columns_by_content_measure() {
+        let mut source = String::from("| Key | Description |\n|---|---|\n");
+        for i in 0..8 {
+            source.push_str(&format!(
+                "| k{i} | A much longer description column with many words so content-aware sizing gives it most of the table width on row {i}. |\n"
+            ));
+        }
+        let pages = laid(&source);
+        assert_eq!(pages.len(), 1);
+        // The second column's left edge (`line.x`) should start well to the
+        // left of the midpoint (`MARGIN_X + CONTENT_WIDTH * 0.5`).
+        let midpoint = MARGIN_X + CONTENT_WIDTH * 0.5;
+        let second_col_x = pages[0]
+            .lines
+            .iter()
+            .filter(|line| line.x > MARGIN_X + 20.0)
+            .map(|line| line.x)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            second_col_x < midpoint - 60.0,
+            "narrow first column should leave extra width for second column (second_col_x={second_col_x}, midpoint={midpoint})"
+        );
+    }
+
+    #[test]
+    fn code_blocks_preserve_blank_lines() {
+        let pages = laid("```rust\nfn first() {}\n\nfn second() {}\n```\n");
+        assert_eq!(pages.len(), 1);
+        assert_eq!(
+            pages[0].lines.len(),
+            3,
+            "blank line inside code block must be preserved"
+        );
+    }
+
+    fn long_source() -> String {
+        let mut source = String::from("# Long\n\n");
+        for block in 0..90 {
+            match block % 4 {
+                0 => source.push_str(&format!("## Section {block}\n\n")),
+                1 => source.push_str("```\ncode line one\ncode line two\ncode line three\n```\n\n"),
+                2 => source.push_str("> a quotation long enough to wrap across a narrow measure, twice over\n\n"),
+                _ => source.push_str(&format!(
+                    "Paragraph {block}, with enough words in it to wrap across the column more than once at any width a window is likely to have.\n\n"
+                )),
+            }
+        }
+        source
+    }
+
+    fn reflowed(source: &str, width: f64) -> Vec<MdPage> {
+        layout_document_flow(
+            &mut MdFonts::new(),
+            &parse_markdown(source),
+            MdFlow::Reflow { width },
+            &MdImages::new(),
+        )
+    }
+
+    /// Reflowed strips are the window's width, follow one another with no
+    /// room lost between them, and never cut through a line: every line
+    /// lies wholly inside the strip that holds it.
+    #[test]
+    fn reflow_strips_are_seamless_and_never_cut_a_line() {
+        let pages = reflowed(&long_source(), 700.0);
+        assert!(pages.len() >= 2, "a long document makes several strips");
+        let mut lines = 0;
+        for page in &pages {
+            assert_eq!(page.width, 700.0);
+            assert!(page.height > 0.0);
+            for line in &page.lines {
+                // y-up: the line spans top - height .. top.
+                assert!(
+                    line.top <= page.height + 1e-6,
+                    "{} > {}",
+                    line.top,
+                    page.height
+                );
+                assert!(
+                    line.top - line.height >= -1e-6,
+                    "line cut at the strip bottom"
+                );
+                assert!(line.x + line.width <= 700.0 - REFLOW_MARGIN_X + 2.0);
+                lines += 1;
+            }
+        }
+        // Nothing lost or doubled by the cutting: the strips hold exactly
+        // the lines the unpaginated fragments hold.
+        let images = MdImages::new();
+        let frame = Frame::new(MdFlow::Reflow { width: 700.0 }, &images);
+        let frags = layout_blocks_with(
+            &mut MdFonts::new(),
+            &parse_markdown(&long_source()),
+            1,
+            &frame,
+        );
+        assert_eq!(
+            lines,
+            frags.iter().map(|frag| frag.lines.len()).sum::<usize>()
+        );
+        // The column is contiguous: reading positions run on without a gap.
+        for pair in pages.windows(2) {
+            assert!((pair[0].end_position - pair[1].start_position).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_narrower_window_wraps_into_more_lines() {
+        let wide: usize = reflowed(&long_source(), 1100.0)
+            .iter()
+            .map(|page| page.lines.len())
+            .sum();
+        let narrow: usize = reflowed(&long_source(), 420.0)
+            .iter()
+            .map(|page| page.lines.len())
+            .sum();
+        assert!(narrow > wide, "narrow {narrow} vs wide {wide}");
+        // And the measure never goes below the minimum.
+        let tiny = reflowed("Text.\n", 10.0);
+        assert_eq!(tiny[0].width, REFLOW_MIN_WIDTH);
+    }
+
+    /// Reading positions are what keeps a reader's place across a relayout,
+    /// so they must rise through the document whichever flow laid it out.
+    #[test]
+    fn reading_positions_rise_through_both_flows() {
+        let blocks = parse_markdown(&long_source());
+        for flow in [MdFlow::Pages, MdFlow::Reflow { width: 520.0 }] {
+            let pages = layout_document_flow(&mut MdFonts::new(), &blocks, flow, &MdImages::new());
+            assert!(pages[0].start_position.abs() < 1e-9, "{flow:?}");
+            for page in &pages {
+                assert!(page.end_position >= page.start_position, "{flow:?}");
+            }
+            for pair in pages.windows(2) {
+                assert!(pair[1].start_position >= pair[0].start_position, "{flow:?}");
+            }
+            let last = pages.last().map_or(0.0, |page| page.end_position);
+            assert!(
+                (last - blocks.len() as f64).abs() < 1e-6,
+                "{flow:?}: {last}"
+            );
+        }
+    }
+
+    fn checker(width: u32, height: u32) -> std::sync::Arc<MdImage> {
+        std::sync::Arc::new(MdImage {
+            width,
+            height,
+            pixels: vec![0xff00_00ff; (width * height) as usize].into(),
+        })
+    }
+
+    #[test]
+    fn a_decoded_image_gets_its_own_line_and_shrinks_to_the_measure() {
+        let mut images = MdImages::new();
+        images.insert("big.png".to_owned(), checker(3000, 1500));
+        images.insert("small.png".to_owned(), checker(40, 20));
+        let source = "Before ![big](big.png) after.\n\n[![small](small.png)](https://example.com/)\n\n![missing](gone.png)\n";
+        let pages = layout_document_flow(
+            &mut MdFonts::new(),
+            &parse_markdown(source),
+            MdFlow::Pages,
+            &images,
+        );
+        let image_lines: Vec<&MdLine> = pages[0]
+            .lines
+            .iter()
+            .filter(|line| line.image.is_some())
+            .collect();
+        assert_eq!(image_lines.len(), 2, "two decoded images, one missing");
+        let big = image_lines[0];
+        assert!((big.width - CONTENT_WIDTH).abs() < 1e-6, "{}", big.width);
+        assert!(
+            (big.height - CONTENT_WIDTH / 2.0).abs() < 1e-6,
+            "aspect kept"
+        );
+        let small = image_lines[1];
+        assert_eq!((small.width, small.height), (40.0, 20.0), "never enlarged");
+        // The text either side still renders, the linked image is clickable,
+        // and the missing image falls back to its alt text.
+        let text: String = pages[0]
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect();
+        assert!(text.contains("Before") && text.contains("after."), "{text}");
+        assert!(text.contains("missing"), "{text}");
+        assert!(pages[0].links.iter().any(
+            |(_, link)| matches!(link, MdLink::External(url) if url == "https://example.com/")
+        ));
+    }
+
+    #[test]
+    fn a_tall_image_fits_on_a_letter_page() {
+        let mut images = MdImages::new();
+        images.insert("tall.png".to_owned(), checker(300, 5000));
+        let pages = layout_document_flow(
+            &mut MdFonts::new(),
+            &parse_markdown("![tall](tall.png)\n"),
+            MdFlow::Pages,
+            &images,
+        );
+        let line = pages[0]
+            .lines
+            .iter()
+            .find(|line| line.image.is_some())
+            .expect("image line");
+        assert!(line.height <= CONTENT_HEIGHT + 1e-6, "{}", line.height);
     }
 }

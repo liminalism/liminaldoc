@@ -7,6 +7,7 @@
 //! remain visible to the viewer.
 
 pub mod app;
+pub mod associations;
 pub mod chrome;
 pub mod cli;
 pub mod damage;
@@ -26,6 +27,7 @@ pub mod text;
 pub mod theme;
 pub mod trace;
 pub mod ui;
+pub mod wheel;
 
 pub use app::{ViewerApp, ViewerStartError};
 pub use document::{DocumentId, PageIndex};

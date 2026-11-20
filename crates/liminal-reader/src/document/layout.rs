@@ -22,6 +22,9 @@ pub struct PageLayoutIndex {
     pub total_height: f64,
     pub render_variant: u64,
     pub color_mode: ColorMode,
+    /// Pages are strips of one reflowed column: placed edge to edge with no
+    /// gap or margin, and drawn without a border, so they read as one.
+    pub continuous: bool,
 }
 
 impl PageLayoutIndex {
@@ -99,6 +102,7 @@ impl PageLayoutIndex {
             total_height,
             render_variant,
             color_mode,
+            continuous: false,
         }
     }
 
