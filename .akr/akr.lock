@@ -5,7 +5,7 @@ build {
     tool "akr 0.7.0"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:21e86ad084a2d6349d4c6176befe3ca95b8bd457254d9cfff3b670fe03a5e2ba"
+    source_graph "sha256:e154c603a27aee12a686923deffdaa9615598f4b1d3a270d0031b2dfa400af73"
 }
 
 source ".akr/project.akr" {
@@ -34,8 +34,8 @@ source ".akr/records/docwrite/observations.akr" {
 }
 
 source ".akr/records/docwrite/papercuts.akr" {
-    hash "sha256:70c6caa6c69ba65b858524b9a1ba3280ff55ed132e695d3544555abf763cab61"
-    records 55
+    hash "sha256:e4f987e3845a92c91b36d9bf438885f4866ab00015e13a1a0ad4777443e3f7a4"
+    records 56
 }
 
 source ".akr/records/docwrite/requirements.akr" {
@@ -1533,6 +1533,11 @@ seal @docwrite.papercut.extracted-reader-initially-inherited-the-writer/2 {
 seal @docwrite.papercut.knowledge-start-via-the-mcp-server-attached-at/1 {
     state verified
     hash "sha256:981f75464664c00a3d8784860cb5774effc2f065e595e86ec645a3ef603595f7"
+}
+
+seal @docwrite.papercut.knowledge-validate-reports-akr-g024-that-cargo/1 {
+    state verified
+    hash "sha256:cff8b49e9d2828112c6f12c3142712ff7e0eb50623bcd214041b8cd6d3414afd"
 }
 
 seal @docwrite.papercut.long-manuscript-investigation-initially-guessed/1 {
