@@ -5,8 +5,7 @@ build {
     tool "akr 0.8.0"
     grammar "0.1"
     vocabulary "0.3"
-    commit git:046d9b2b32269c34ca22eaa392393265e39c4739
-    source_graph "sha256:3a9d94dc5b37c2651d0df2ece2229dee0968d6903c758b20edbb0ce16bfbd6f1"
+    source_graph "sha256:cba9cafce7c5690d89146676e3ca975676c14067dc1d2759b9d6c969220981e6"
 }
 
 source ".akr/project.akr" {
@@ -35,8 +34,8 @@ source ".akr/records/docwrite/observations.akr" {
 }
 
 source ".akr/records/docwrite/papercuts.akr" {
-    hash "sha256:e4f987e3845a92c91b36d9bf438885f4866ab00015e13a1a0ad4777443e3f7a4"
-    records 56
+    hash "sha256:3db14a03e8962994df98ca7b21e758c1b7c0d380746b1f57c11a2398e6c69181"
+    records 59
 }
 
 source ".akr/records/docwrite/requirements.akr" {
@@ -1451,6 +1450,11 @@ seal @docwrite.papercut.akr-context-rejects-decision-keys-as-goal/1 {
     hash "sha256:9e665287e37e30158ed7e9c31b49c6f2384bbed9faa5a85d28c667a6fe5dbf8a"
 }
 
+seal @docwrite.papercut.akr-git-commit-m-places-the-caller-s-paragraphs/1 {
+    state verified
+    hash "sha256:f6cf5b8a62679fa2f92a4846a24be741a4d4d27d36f347ff8ff67ff442a0ed78"
+}
+
 seal @docwrite.papercut.akr-propose-rejected-repeated-implements/1 {
     state verified
     hash "sha256:bc99281099846358104017f3af1a23fc16571cc894fe13959dcdf933676db88c"
@@ -1551,9 +1555,19 @@ seal @docwrite.papercut.making-chapters-optional-exposed-docx-round/1 {
     hash "sha256:fa8a215747dfc234300108a63b06dcc213895a2c1c9dbe2e2de4513b48e1e804"
 }
 
+seal @docwrite.papercut.on-windows-with-core-autocrlf-true-any-git/1 {
+    state verified
+    hash "sha256:56a56a7726575c70f12ad5ab4ea97a428167aa5bb19144d08f65ebbf532cd906"
+}
+
 seal @docwrite.papercut.pdf-interaction-regression-tests-found-two/1 {
     state verified
     hash "sha256:766012ead3ed0ee32c668c0a819341750405350190b6fbadd1669153ef155eb6"
+}
+
+seal @docwrite.papercut.pdf-startup-evidence-cites-agent-scratch-pdf/1 {
+    state verified
+    hash "sha256:54e11653515a2ee12e0570e584e77e81d025a1dfcb3d71ed25aa0b4eea4e70ff"
 }
 
 seal @docwrite.papercut.preparing-the-requested-clean-tree-commit/1 {

@@ -128,6 +128,18 @@ record docwrite.papercut.akr-context-rejects-decision-keys-as-goal/1 : papercut 
     created_at 2026-11-18
 }
 
+record docwrite.papercut.akr-git-commit-m-places-the-caller-s-paragraphs/1 : papercut {
+    title "`akr git commit -m` places the caller's paragraphs above its generated…"
+    state verified
+    statement """
+        `akr git commit -m` places the caller's paragraphs above its generated AKR-* trailer block, so a Co-Authored-By trailer lands in a separate paragraph git does not parse; had to amend with `git commit --amend --trailer`. Accepting `--trailer` would fix it.
+        """
+    observed_at git:67bea6eb22ade8ea427b2731df29cb7a74c3d9fa
+    about "akr"
+    author "claude"
+    created_at 2026-11-24
+}
+
 record docwrite.papercut.akr-propose-rejected-repeated-implements/1 : papercut {
     title "AKR propose rejected repeated implements relation slots while recording…"
     state verified
@@ -354,6 +366,18 @@ record docwrite.papercut.making-chapters-optional-exposed-docx-round/1 : papercu
     created_at 2026-11-02
 }
 
+record docwrite.papercut.on-windows-with-core-autocrlf-true-any-git/1 : papercut {
+    title "On Windows with core.autocrlf=true, any git write of a record (fresh…"
+    state verified
+    statement """
+        On Windows with core.autocrlf=true, any git write of a record (fresh checkout, `git apply`, `git checkout --`) produces CRLF and akr then refuses every record (AKR-P003, 2909 errors). `akr init` could write `*.akr text eol=lf` to .gitattributes, or the parser could accept CRLF.
+        """
+    observed_at git:67bea6eb22ade8ea427b2731df29cb7a74c3d9fa
+    about "akr"
+    author "claude"
+    created_at 2026-11-24
+}
+
 record docwrite.papercut.pdf-interaction-regression-tests-found-two/1 : papercut {
     title "PDF interaction regression tests found two silent failures: search…"
     state verified
@@ -363,6 +387,17 @@ record docwrite.papercut.pdf-interaction-regression-tests-found-two/1 : papercut
     observed_at git:291f3732ffe2835f5cdeb7f5ba986d0542697fa0
     author "codex"
     created_at 2026-10-15
+}
+
+record docwrite.papercut.pdf-startup-evidence-cites-agent-scratch-pdf/1 : papercut {
+    title "pdf-startup evidence cites .agent/scratch/pdf-startup/*.json, which…"
+    state verified
+    statement """
+        pdf-startup evidence cites .agent/scratch/pdf-startup/*.json, which exist only in this machine's gitignored scratch, so `akr check` in any fresh checkout fails AKR-T023 three times. The artefacts belong under docs/benchmarks/ like the other benchmark evidence.
+        """
+    observed_at git:67bea6eb22ade8ea427b2731df29cb7a74c3d9fa
+    author "claude"
+    created_at 2026-11-24
 }
 
 record docwrite.papercut.preparing-the-requested-clean-tree-commit/1 : papercut {
