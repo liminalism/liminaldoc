@@ -437,6 +437,33 @@ record docwrite.work.pdf-startup-latency/1 : work {
     author "dk"
 }
 
+record docwrite.work.reader-markdown-carousel/1 : work {
+    title "Show images inside Antigravity carousel fences in reader Markdown"
+    state completed
+    scope [ path "crates/liminal-reader/src/document/markdown/**" ]
+    intent """
+        Agent-written Markdown (Antigravity walkthroughs) puts its screenshots in a fenced `carousel` block split by `<!-- slide -->` comments; the reader drew that as code, so the user saw image syntax instead of pictures.
+        """
+    trace [
+        "Image loading already worked: the user's file wraps every picture in a ````carousel fence with <!-- slide --> separators, which CommonMark reads as one code block.",
+        "Surveyed 118 Antigravity artifacts: carousel is its only fence that hides Markdown; mermaid, alerts and plain images are separate concerns, alerts already render.",
+        "Slides are parsed as Markdown and spliced into the block list, so images, links, search and outline reuse existing paths; a new carousel block kind would need layout work.",
+        "Split on marker lines rather than letting HTML comments fall through, so a slide's open list or paragraph cannot run into the next slide.",
+        "Verified on the user's document headlessly: five images resolve and decode, five image lines lay out, and rendered page 0 shows the bow screenshot."
+    ]
+    acceptance {
+        check md-tests {
+            statement """
+                The reader's Markdown parser and image tests pass, including carousel slides parsed as Markdown.
+                """
+            method command
+            command "cargo test -p liminaldoc-reader --lib document::markdown"
+            passed_at git:c0a546dcc864b628dc99b7e643e6e1c12a5ad324
+        }
+    }
+    author "dk"
+}
+
 record docwrite.work.reader-writer-responsiveness/1 : work {
     title "Reader interaction pipeline and writer keystroke path on long documents"
     state completed

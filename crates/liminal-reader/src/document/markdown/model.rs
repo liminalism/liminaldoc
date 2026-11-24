@@ -8,7 +8,8 @@
 //! indented code blocks, pipe tables with column alignment, thematic breaks,
 //! HTML blocks rendered as muted monospace, and the full inline set
 //! (emphasis, strong, strikethrough, code spans, links, images, task-list
-//! markers, autolinks, inline HTML).
+//! markers, autolinks, inline HTML). One addition the WPF viewer lacked: a
+//! `carousel` fence, as AI agents write them, is read as its Markdown slides.
 //!
 //! Soft line breaks inside prose collapse to spaces so hard-wrapped CommonMark
 //! paragraphs and list items reflow smoothly across the fixed page measure,
@@ -219,7 +220,13 @@ fn parse_container(tag: Tag<'_>, events: &mut EventStream<'_>) -> Vec<Block> {
             }
             vec![Block::Quote(inner)]
         }
-        Tag::CodeBlock(kind) => vec![parse_code_block(kind, events)],
+        Tag::CodeBlock(kind) => match parse_code_block(kind, events) {
+            Block::Code {
+                language: Some(language),
+                text,
+            } if language.eq_ignore_ascii_case("carousel") => parse_carousel(&text),
+            block => vec![block],
+        },
         Tag::HtmlBlock => {
             let raw = parse_raw_text(events);
             let trimmed = raw.trim_end_matches('\n');
@@ -397,6 +404,36 @@ fn parse_code_block(kind: CodeBlockKind<'_>, events: &mut EventStream<'_>) -> Bl
         language,
         text: text.strip_suffix('\n').unwrap_or(&text).to_owned(),
     }
+}
+
+/// The slides of a carousel fence, one after another.
+///
+/// Antigravity's agent writes walkthroughs with a ` ````carousel ` fence whose
+/// body is Markdown, slides split by `<!-- slide -->` lines; its own viewer
+/// pages through them. Read as CommonMark it is a code block, so every
+/// screenshot showed up as `![alt](path)` source. A reader has nothing to
+/// click through, so each slide is parsed as Markdown and they follow one
+/// another; their images, links and headings then work like any others.
+fn parse_carousel(body: &str) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut slide = String::new();
+    for line in body.split_inclusive('\n') {
+        if is_slide_marker(line) {
+            blocks.extend(parse_markdown(&slide));
+            slide.clear();
+        } else {
+            slide.push_str(line);
+        }
+    }
+    blocks.extend(parse_markdown(&slide));
+    blocks
+}
+
+fn is_slide_marker(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("<!--")
+        .and_then(|rest| rest.strip_suffix("-->"))
+        .is_some_and(|inner| inner.trim().eq_ignore_ascii_case("slide"))
 }
 
 fn parse_raw_text(events: &mut EventStream<'_>) -> String {
@@ -772,6 +809,43 @@ mod tests {
         assert_eq!(language.as_deref(), Some("rust"));
         assert_eq!(text, "fn main() {}");
         assert!(matches!(parse_one("    indented\n"), Block::Code { .. }));
+    }
+
+    #[test]
+    fn carousel_fences_render_their_slides_as_markdown() {
+        let blocks = parse_markdown(
+            "````carousel\n![Bow](C:/pics/bow.png)\n<!-- slide -->\n![Stern](pics/stern.png)\n\
+             <!--slide-->\n## Notes\n```rust\nfn main() {}\n```\n````\n\nAfter.\n",
+        );
+        let images: Vec<&str> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Paragraph(inlines) => match inlines.as_slice() {
+                    [Inline::Image { url, .. }] => Some(url.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(images, ["C:/pics/bow.png", "pics/stern.png"], "{blocks:?}");
+        assert!(matches!(blocks[2], Block::Heading { level: 2, .. }));
+        assert!(
+            matches!(&blocks[3], Block::Code { language: Some(lang), .. } if lang == "rust"),
+            "a fence inside a slide stays code: {blocks:?}"
+        );
+        assert!(matches!(&blocks[4], Block::Paragraph(_)));
+        assert_eq!(blocks.len(), 5, "{blocks:?}");
+
+        // Inside a quote too, and other fences are untouched.
+        let quoted = parse_one("> ```carousel\n> ![a](a.png)\n> ```\n");
+        let Block::Quote(inner) = quoted else {
+            panic!("expected a quote");
+        };
+        assert!(matches!(&inner[0], Block::Paragraph(i) if matches!(i[0], Inline::Image { .. })));
+        assert!(matches!(
+            parse_one("```text\n![a](a.png)\n```\n"),
+            Block::Code { .. }
+        ));
     }
 
     #[test]

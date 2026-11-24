@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.0"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:0d5d5a11bfb3bc1af0ed526cb912d452d6e23bc300e4be689c840624c09b0956"
+    source_graph "sha256:3a9d94dc5b37c2651d0df2ece2229dee0968d6903c758b20edbb0ce16bfbd6f1"
 }
 
 source ".akr/project.akr" {
@@ -44,8 +44,8 @@ source ".akr/records/docwrite/requirements.akr" {
 }
 
 source ".akr/records/docwrite/work.akr" {
-    hash "sha256:4537d8edac584925766466d6529a80047b701971a2a9a80c0800ec837db1859e"
-    records 42
+    hash "sha256:9671a3c5766ed67b49a8a4aefd8b1aa35921ee02e671f6df0b1061cd943f6604"
+    records 43
 }
 
 source ".akr/records/lege/work.akr" {
@@ -1768,6 +1768,11 @@ seal @docwrite.work.pdf-selection-copy/1 {
 seal @docwrite.work.pdf-startup-latency/1 {
     state completed
     hash "sha256:be6fab6b1ca53b899778459a90b5eb288e309b2c266ed06d9d4410b0373e5da8"
+}
+
+seal @docwrite.work.reader-markdown-carousel/1 {
+    state completed
+    hash "sha256:d50418cedeb0c5b0fc9a9edb990d83068b65353ef0b84663c63c4b528556257f"
 }
 
 seal @docwrite.work.reader-writer-responsiveness/1 {
