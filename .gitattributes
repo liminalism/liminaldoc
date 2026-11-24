@@ -1,0 +1,2 @@
+# PDFs are byte-exact: an all-ASCII fixture must not get CRLF on checkout.
+*.pdf binary

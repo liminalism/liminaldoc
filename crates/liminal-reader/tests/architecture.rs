@@ -33,8 +33,7 @@ impl liminaldoc_reader::document::WakeSink for TestWake {
 
 #[cfg(feature = "pdf-engine")]
 fn viewer_pdf_fixture() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../Lege-ecosystem/lege-pdf/render/crates/pdf-chaos-tests/tests/fixtures/hello_world.pdf")
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello_world.pdf")
 }
 
 #[cfg(feature = "pdf-engine")]
@@ -1576,7 +1575,7 @@ fn a_broken_page_is_reported_set_aside_and_does_not_stop_the_document() {
 #[cfg(feature = "pdf-engine")]
 fn encrypted_pdf_fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../Lege-ecosystem/lege-pdf/render/crates/pdf-document/tests/fixtures")
+        .join("tests/fixtures")
         .join(name)
 }
 
