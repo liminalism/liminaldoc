@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.0"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:cba9cafce7c5690d89146676e3ca975676c14067dc1d2759b9d6c969220981e6"
+    source_graph "sha256:97ca0cc903fb903e0a3ac6e59ad76f6dd3b0e724dded0cea1a66314430216527"
 }
 
 source ".akr/project.akr" {
@@ -34,8 +34,8 @@ source ".akr/records/docwrite/observations.akr" {
 }
 
 source ".akr/records/docwrite/papercuts.akr" {
-    hash "sha256:3db14a03e8962994df98ca7b21e758c1b7c0d380746b1f57c11a2398e6c69181"
-    records 59
+    hash "sha256:df26636e81e4cc15e44755e80d9d1a7902a0d0cb001a535bad7c690d80964d62"
+    records 60
 }
 
 source ".akr/records/docwrite/requirements.akr" {
@@ -1498,6 +1498,11 @@ seal @docwrite.papercut.cargo-fmt-p-docwrite-app-also-reformatted-pre/1 {
 seal @docwrite.papercut.cargo-test-release-p-docwrite-app-test-latency/1 {
     state verified
     hash "sha256:1a54eca88df52a535b41531d25a1baaf2800829ea838b14215e9d2f0df028b91"
+}
+
+seal @docwrite.papercut.committing-only-new-papercuts-prepare-with/1 {
+    state verified
+    hash "sha256:93185b04a39a4d9c78839693f53e7c9f61cadd40dc30c98686950cd3c4623828"
 }
 
 seal @docwrite.papercut.compacting-writer-chrome-exposed-tests-tied-to/1 {
