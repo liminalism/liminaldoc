@@ -313,6 +313,19 @@ record docwrite.work.manuscript-reliability/1 : work {
     author "dk"
 }
 
+record docwrite.work.overview-zoom/1 : work {
+    title "Ctrl+wheel magnification and multi-page overview zoom in writer and reader"
+    state proposed
+    scope [ path "crates/docwrite-app/src/**", path "crates/liminal-reader/src/**" ]
+    intent """
+        Add Ctrl+mousewheel overview zoom to both the LiminalDoc writer and reader using liminalkit's wheel interpreter. On a single page, Ctrl+wheel up magnifies and Ctrl+wheel down demagnifies to a single-page detent stop, then pulls back through discrete multi-page grids (4x2, 4x4, 6x6, 8x8) to an entire-document view suited for 500+ page books. Every page renders at each scale (from existing typeset layout in the writer and coarse-to-preview rasters in the reader) with perceptible chapter titles overlaid on chapter-starting pages. Zooming out selects the origin page; zooming back in follows the page under the cursor; clicking any overview page jumps straight to it; in the writer, jumping leaves the caret in place until clicked and Space returns to the caret.
+        """
+    trace [
+        "Implemented unified Ctrl+wheel magnify-to-grid overview (4x2..WholeDocument) in docwrite-app and liminal-reader via liminalkit WheelInterpreter, with cursor-following zoom-in, single-click jump, detached caret Space-return, and chapter title overlays."
+    ]
+    author "dk"
+}
+
 record docwrite.work.pages-table-import/1 : work {
     title "Import table-based Apple Pages documents in the writer"
     state completed

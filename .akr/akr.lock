@@ -2,10 +2,10 @@ akr-lock 0.1
 project lege-docwrite
 
 build {
-    tool "akr 0.7.0"
+    tool "akr 0.8.0"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:e154c603a27aee12a686923deffdaa9615598f4b1d3a270d0031b2dfa400af73"
+    source_graph "sha256:0d5d5a11bfb3bc1af0ed526cb912d452d6e23bc300e4be689c840624c09b0956"
 }
 
 source ".akr/project.akr" {
@@ -44,8 +44,8 @@ source ".akr/records/docwrite/requirements.akr" {
 }
 
 source ".akr/records/docwrite/work.akr" {
-    hash "sha256:3dc81b5e07a7a56bcbcf08ceab72c7fd3681c01fd3139e2bb0dd449734a71c27"
-    records 41
+    hash "sha256:4537d8edac584925766466d6529a80047b701971a2a9a80c0800ec837db1859e"
+    records 42
 }
 
 source ".akr/records/lege/work.akr" {

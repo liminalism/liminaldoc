@@ -541,6 +541,13 @@ impl Conductor {
                 );
             }
             for (order, page) in intent.thumbnail_pages.iter().copied().enumerate() {
+                let priority = if intent.visible_tiles.is_empty() {
+                    // Overview mode: no high-res tiles compete, so preserve
+                    // cursor-outward ordering across hundreds of pages.
+                    1_200 - order.min(600) as i32
+                } else {
+                    975 - order.min(25) as i32
+                };
                 self.request_compile(
                     page,
                     CompileNeeds {
@@ -548,7 +555,7 @@ impl Conductor {
                         text_index: true,
                         ..CompileNeeds::default()
                     },
-                    975 - order.min(25) as i32,
+                    priority,
                 );
             }
             let mut warm_hints = self.warm_hints.values().cloned().collect::<Vec<_>>();
@@ -706,7 +713,12 @@ impl Conductor {
             .chain(self.in_flight.keys())
             .filter(|key| matches!(key, WorkKey::Preview(_)))
             .count();
-        if preview_backlog >= 4 {
+        let preview_limit = if intent.visible_tiles.is_empty() {
+            (self.compile_workers * 4).max(8)
+        } else {
+            4
+        };
+        if preview_backlog >= preview_limit {
             return;
         }
         let mut remaining = max_background_jobs.saturating_sub(outstanding);

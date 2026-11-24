@@ -18,6 +18,7 @@ pub mod frame;
 pub mod geometry;
 pub mod input;
 pub mod measure;
+pub mod overview;
 pub mod paint;
 pub mod present;
 pub mod scene;

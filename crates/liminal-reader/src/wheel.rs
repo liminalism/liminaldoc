@@ -15,7 +15,8 @@ use std::time::Instant;
 
 use liminalkit_shell::Modifiers;
 use liminalkit_shell::scroll::{
-    GesturePhase, Interpreted, Units, WheelInterpreter, WheelProfile, WheelSample,
+    GesturePhase, Interpreted, ModifierKey, Units, WheelInterpreter, WheelProfile, WheelSample,
+    Zoom,
 };
 use winit::event::{MouseScrollDelta, TouchPhase};
 use winit::keyboard::ModifiersState;
@@ -25,7 +26,14 @@ use crate::geometry::Vec2d;
 /// Height of one outline row, in window pixels.
 pub const OUTLINE_ROW: f64 = 24.0;
 
-/// Turns the window's wheel events into distances.
+/// What a document wheel sample turned out to be: scroll or `Ctrl + wheel` zoom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WheelAction {
+    Scroll(Vec2d),
+    Zoom(Zoom),
+}
+
+/// Turns the window's wheel events into distances or zoom deltas.
 #[derive(Debug)]
 pub struct WheelReader {
     interpreter: WheelInterpreter,
@@ -44,12 +52,12 @@ impl WheelReader {
         }
     }
 
-    /// A long document wants a spun wheel to travel. Ctrl+wheel is left as
-    /// scrolling, as it always was here: the reader zooms from the keyboard
-    /// and the toolbar.
+    /// A long document wants a spun wheel to travel. `Ctrl + wheel` reports
+    /// `Interpreted::Zoom` so the viewer can unify single-page magnification
+    /// with the multi-page overview grids.
     fn profile() -> WheelProfile {
         WheelProfile {
-            zoom_modifier: None,
+            zoom_modifier: Some(ModifierKey::Control),
             ..WheelProfile::accelerated()
         }
     }
@@ -87,6 +95,25 @@ impl WheelReader {
         })
     }
 
+    /// Interpret `sample` over the document canvas: either a pixel scroll
+    /// displacement or a `Ctrl + wheel` zoom delta.
+    pub fn document_action(
+        &mut self,
+        sample: &WheelSample,
+        notch_distance: f64,
+        viewport: Vec2d,
+    ) -> WheelAction {
+        let line = notch_distance / 3.0;
+        let units = Units::pixels((line, line), (viewport.x, viewport.y));
+        match self.interpreter.interpret(sample, &units) {
+            Interpreted::Scroll(scroll) => WheelAction::Scroll(Vec2d {
+                x: scroll.displacement.0,
+                y: scroll.displacement.1,
+            }),
+            Interpreted::Zoom(zoom) => WheelAction::Zoom(zoom),
+        }
+    }
+
     /// How far `sample` moves the document, in the scroll model's pixels and
     /// in the direction its position moves.
     ///
@@ -99,14 +126,9 @@ impl WheelReader {
         notch_distance: f64,
         viewport: Vec2d,
     ) -> Vec2d {
-        let line = notch_distance / 3.0;
-        let units = Units::pixels((line, line), (viewport.x, viewport.y));
-        match self.interpreter.interpret(sample, &units) {
-            Interpreted::Scroll(scroll) => Vec2d {
-                x: scroll.displacement.0,
-                y: scroll.displacement.1,
-            },
-            Interpreted::Zoom(_) => Vec2d { x: 0.0, y: 0.0 },
+        match self.document_action(sample, notch_distance, viewport) {
+            WheelAction::Scroll(moved) => moved,
+            WheelAction::Zoom(_) => Vec2d { x: 0.0, y: 0.0 },
         }
     }
 

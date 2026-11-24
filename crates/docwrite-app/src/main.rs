@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use docwrite_app::autosave::{self, AutosaveInterval};
 use docwrite_app::tabs::{DocumentTabs, TabCommand, TabStripLayout};
-use docwrite_app::{PromptKind, PromptMotion, RecentFiles};
+use docwrite_app::{OverviewKey, PromptKind, PromptMotion, RecentFiles};
 use docwrite_model::{Align, Mark};
 use liminalkit_shell::KeyInput;
 use liminalkit_shell::clipboard::Clipboard;
@@ -1028,6 +1028,36 @@ impl liminalkit_windowing::PixelApp for EditorApp {
             self.tabs.end_footnote();
         }
         let modifiers = event.modifiers;
+        if modifiers.accel() && event.key == KeyInput::Character('0') {
+            if self.tabs.reset_zoom_or_exit_overview() {
+                return;
+            }
+        }
+        let is_space = event.key == KeyInput::Character(' ') || event.physical == "Space";
+        if !modifiers.control && !modifiers.alt && !modifiers.logo && is_space {
+            if self.tabs.overview_navigate(OverviewKey::Space) {
+                return;
+            }
+        }
+        if self.tabs.in_overview() {
+            let nav = match event.key {
+                KeyInput::Escape => Some(OverviewKey::Escape),
+                KeyInput::Enter => Some(OverviewKey::Enter),
+                KeyInput::Left => Some(OverviewKey::Left),
+                KeyInput::Right => Some(OverviewKey::Right),
+                KeyInput::Up => Some(OverviewKey::Up),
+                KeyInput::Down => Some(OverviewKey::Down),
+                KeyInput::PageUp => Some(OverviewKey::PageUp),
+                KeyInput::PageDown => Some(OverviewKey::PageDown),
+                KeyInput::Home => Some(OverviewKey::Home),
+                KeyInput::End => Some(OverviewKey::End),
+                _ => None,
+            };
+            if let Some(key) = nav {
+                self.tabs.overview_navigate(key);
+            }
+            return;
+        }
         if modifiers.accel() && self.accelerator(event) {
             return;
         }

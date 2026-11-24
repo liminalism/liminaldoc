@@ -6,6 +6,7 @@ mod document_io;
 mod map;
 pub mod menu;
 mod nav;
+mod overview;
 mod prompt;
 pub mod recent;
 pub mod recovery;
@@ -28,6 +29,7 @@ use commands::PageSlot;
 pub use map::{BookMap, MapKind, MapRow, SIDEBAR_W};
 pub use menu::{FileMenu, MenuItem};
 pub use nav::{Pager, Phase};
+pub use overview::{OverviewKey, OverviewLevel};
 pub use prompt::{Prompt, PromptMotion};
 pub use recent::RecentFiles;
 pub use research::SourceAction;
@@ -250,6 +252,9 @@ pub struct Editor {
     page_margins: PageMargins,
     wp51_blue: bool,
     settings_open: bool,
+    overview: overview::OverviewState,
+    page_zoom: f32,
+    detached_from_caret: bool,
 }
 
 impl Editor {
@@ -332,6 +337,9 @@ impl Editor {
             page_margins: PageMargins::Standard,
             wp51_blue: true,
             settings_open: false,
+            overview: overview::OverviewState::default(),
+            page_zoom: overview::MIN_PAGE_ZOOM,
+            detached_from_caret: false,
         }
     }
 
@@ -374,6 +382,7 @@ impl Editor {
         self.scrollbar_drag(y);
         self.drag_sidebar(x);
         self.research_drag(x, y);
+        self.overview_hover(x, y);
     }
 
     /// Press or release the pointer. A drag from one chapter row to another
@@ -428,6 +437,9 @@ impl Editor {
             return;
         }
         if self.cursor.0 >= self.sidebar_width() as f32 {
+            if self.overview_pointer(pressed) {
+                return;
+            }
             if pressed {
                 self.begin_text_selection(shift);
             }
@@ -668,6 +680,39 @@ impl Editor {
                 (geometry.page_width, geometry.page_height)
             });
         let bar = self.toolbar_height();
+        if self.overview.is_active() {
+            let document = self.document.take();
+            self.pages_painted = document.as_ref().map(|laid| laid.page_count()).unwrap_or(0);
+            let mut painter = liminalkit_raster::Painter::new(buffer);
+            if let Some(document) = document.as_ref() {
+                self.paint_overview(&mut painter, document, content_left, content_w, bar, height);
+            }
+            self.phases.pages = pages_started.elapsed();
+            let chrome_started = Instant::now();
+            let face = document.as_ref().map(|document| document.face());
+            if !self.fullscreen {
+                self.paint_scrollbar(&mut painter);
+                if let Some(face) = face {
+                    self.paint_research(&mut painter, face, width, height);
+                    let pages = self.pages_painted;
+                    self.paint_toolbar(&mut painter, face, width, pages);
+                }
+                if !self.has_map() {
+                } else if self.sidebar.collapsed {
+                    self.paint_tab(&mut painter);
+                } else {
+                    self.paint_sidebar(&mut painter, height, face);
+                }
+            }
+            if let Some(face) = face {
+                self.paint_settings_pane(&mut painter, face, width);
+                self.paint_file_menu(&mut painter, face);
+            }
+            self.document = document;
+            self.phases.chrome = chrome_started.elapsed();
+            self.phases.total = frame_started.elapsed();
+            return;
+        }
         let per_row = if self.spread && !self.fullscreen {
             2
         } else {
@@ -681,7 +726,8 @@ impl Editor {
         let gap = (3.0 * self.ui_scale).round().max(1.0) as i32;
         let max_w = ((content_w - 2 * gap) / per_row).max(1);
         let max_h = (height - bar - status_h - 2 * gap).max(1);
-        let notional_w = max_w.min((1280.0 * self.ui_scale).round() as i32);
+        let base_w = max_w.min((1280.0 * self.ui_scale).round() as i32);
+        let notional_w = ((base_w as f32) * self.page_zoom).round().max(1.0) as i32;
         let (page_w, page_h) = if self.fullscreen {
             fit_page_size(trim_w, trim_h, max_w, max_h)
         } else {
@@ -966,6 +1012,7 @@ impl Editor {
         if !std::mem::take(&mut self.follow_caret) {
             return;
         }
+        self.detached_from_caret = false;
         let Some(document) = self.document.as_ref() else {
             return;
         };

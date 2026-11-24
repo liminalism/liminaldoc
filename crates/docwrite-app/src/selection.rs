@@ -63,6 +63,7 @@ impl Editor {
         };
         let _ = self.book.set_selection(start);
         self.follow_caret = false;
+        self.detached_from_caret = false;
         self.text_pointer.drag = Some(TextDrag {
             start,
             unit,

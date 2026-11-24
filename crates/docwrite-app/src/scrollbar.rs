@@ -102,7 +102,10 @@ impl Editor {
     /// Scrollbar width in window pixels; zero in full screen or on a
     /// one-page book.
     pub(crate) fn scrollbar_width(&self) -> i32 {
-        if self.fullscreen || self.pager.pages() <= 1 {
+        if self.fullscreen
+            || self.pager.pages() <= 1
+            || self.overview.level == crate::OverviewLevel::WholeDocument
+        {
             0
         } else {
             (SCROLLBAR_W * self.ui_scale).round() as i32
@@ -132,16 +135,32 @@ impl Editor {
             self.menu_scroll(pixels);
             return;
         }
-        let line = PAGES_PER_WHEEL_NOTCH / 3.0;
+        let line = if self.overview.is_active() {
+            0.5 / 3.0
+        } else {
+            PAGES_PER_WHEEL_NOTCH / 3.0
+        };
         let units = Units {
             line: (line, line),
             page: (self.viewport_pages(), self.viewport_pages()),
-            pixel: f64::from(self.per_row) / self.row_pitch,
+            pixel: if self.overview.is_active() {
+                1.0 / self.row_pitch.max(1.0)
+            } else {
+                f64::from(self.per_row) / self.row_pitch
+            },
             settings,
         };
-        let Interpreted::Scroll(scroll) = self.wheel_reader.interpret(sample, &units) else {
-            return;
+        let scroll = match self.wheel_reader.interpret(sample, &units) {
+            Interpreted::Scroll(scroll) => scroll,
+            Interpreted::Zoom(zoom) => {
+                self.zoom_wheel(zoom, sample.at);
+                return;
+            }
         };
+        if self.overview.is_active() {
+            self.overview_scroll_by_rows(scroll.displacement.1);
+            return;
+        }
         let (_, pages) = scroll.displacement;
         let phase = match sample.phase {
             GesturePhase::Started => Phase::Started,
@@ -206,6 +225,13 @@ impl Editor {
         }
         if bar.on_thumb(x, y) {
             self.scroll_grab = Some(y - bar.thumb_top as f32);
+        } else if self.overview.is_active() {
+            let step = f64::from(self.overview.last_grid.map_or(2, |g| g.visible_rows));
+            if y < bar.thumb_top as f32 {
+                self.overview_scroll_by_rows(-step);
+            } else {
+                self.overview_scroll_by_rows(step);
+            }
         } else if y < bar.thumb_top as f32 {
             self.pager.page_up();
         } else {
@@ -219,16 +245,27 @@ impl Editor {
             return;
         };
         let scroll = bar.scroll_for_thumb_top(y - grab);
-        self.pager.set_scroll(scroll);
+        let viewport = if self.overview.is_active() {
+            self.overview_set_scroll_row(scroll);
+            f64::from(self.overview.last_grid.map_or(2, |g| g.visible_rows))
+        } else {
+            self.pager.set_scroll(scroll);
+            self.viewport_pages()
+        };
+        let current = if self.overview.is_active() {
+            self.overview.scroll_row
+        } else {
+            self.pager.scroll()
+        };
         // Keep the thumb under the pointer between paints.
         self.scrollbar = Some(ScrollbarLayout::new(
             bar.x,
             bar.y,
             bar.w,
             bar.h,
-            self.pager.scroll(),
+            current,
             bar.max_scroll,
-            self.viewport_pages(),
+            viewport,
             self.ui_scale,
         ));
     }
@@ -253,16 +290,18 @@ impl Editor {
         let y = self.toolbar_height();
         let h = (self.frame_height - y).max(1);
         let x = self.frame_width - self.pane_width() - w;
-        let bar = ScrollbarLayout::new(
-            x,
-            y,
-            w,
-            h,
-            self.pager.scroll(),
-            self.pager.max_scroll(),
-            self.viewport_pages(),
-            self.ui_scale,
-        );
+        let (scroll_pos, max_scroll, viewport) = if self.overview.is_active() {
+            let max = self.overview.last_grid.map_or(0.0, |g| g.max_scroll_row());
+            let vis = f64::from(self.overview.last_grid.map_or(2, |g| g.visible_rows));
+            (self.overview.scroll_row, max, vis)
+        } else {
+            (
+                self.pager.scroll(),
+                self.pager.max_scroll(),
+                self.viewport_pages(),
+            )
+        };
+        let bar = ScrollbarLayout::new(x, y, w, h, scroll_pos, max_scroll, viewport, self.ui_scale);
         let theme = self.theme_now;
         painter.fill_rect(liminalkit_raster::Rect::new(x, y, w, h), theme.chrome);
         let inset = self.ui_scale.round().max(1.0) as i32;

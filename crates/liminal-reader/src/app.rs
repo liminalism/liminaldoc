@@ -594,6 +594,7 @@ pub struct ViewerApp {
     /// Decides how far each wheel movement goes; the scroll model decides
     /// everything after that.
     wheel: crate::wheel::WheelReader,
+    overview: crate::overview::OverviewState,
     fullscreen: bool,
     generation: u64,
     intent: ViewportIntent,
@@ -806,6 +807,7 @@ impl ViewerApp {
             sidebar_visible: false,
             outline_scroll_start: None,
             wheel: crate::wheel::WheelReader::new(Instant::now()),
+            overview: crate::overview::OverviewState::default(),
             fullscreen: false,
             generation: 1,
             intent: ViewportIntent::empty(),
@@ -1128,6 +1130,419 @@ impl ViewerApp {
         }
     }
 
+    fn refresh_overview_layout(&mut self) {
+        if !self.overview.is_active() {
+            return;
+        }
+        let grid = crate::overview::OverviewGrid::compute(
+            self.overview.level,
+            &self.layout,
+            self.app_layout.canvas,
+            self.scale_factor,
+        );
+        if let Some((page, anchor_y)) = self.overview.pending_anchor.take() {
+            self.overview.scroll_row = grid.scroll_row_for_anchor(page, anchor_y);
+        } else {
+            self.overview.scroll_row = self.overview.scroll_row.clamp(0.0, grid.max_scroll_row());
+        }
+        self.overview.cells = grid.visible_cells(&self.layout, self.overview.scroll_row);
+        self.overview.last_grid = Some(grid);
+    }
+
+    fn handle_overview_zoom_wheel(&mut self, zoom: liminalkit_shell::scroll::Zoom, at: Duration) {
+        let steps = self.overview.detent.push(zoom, at, self.scale_factor);
+        if steps == 0 {
+            return;
+        }
+        let page_count = (self.layout.placements().len() as u32).max(1);
+        let direction = steps.signum();
+        const MAGNIFY_STEP: f64 = 1.15;
+
+        for _ in 0..steps.unsigned_abs() {
+            if direction > 0 {
+                // Zoom in
+                if !self.overview.is_active() {
+                    self.set_zoom(self.zoom * MAGNIFY_STEP, ZoomMode::Manual);
+                } else {
+                    let pointer = self.input.pointer_position;
+                    let in_canvas = self.app_layout.canvas.contains(pointer);
+                    let target = if in_canvas {
+                        crate::overview::hit_test_or_nearest(&self.overview.cells, pointer)
+                            .unwrap_or(self.overview.selected_page)
+                    } else {
+                        self.overview.selected_page
+                    };
+                    self.overview.selected_page = target;
+                    let next = self.overview.level.zoom_in(page_count);
+                    if next == crate::overview::OverviewLevel::Normal {
+                        self.jump_from_overview(target);
+                    } else {
+                        self.overview.level = next;
+                        let anchor_y = if in_canvas {
+                            pointer.y
+                        } else {
+                            self.app_layout.canvas.y + self.app_layout.canvas.height * 0.5
+                        };
+                        self.overview.pending_anchor = Some((target, anchor_y));
+                        self.refresh_overview_layout();
+                        self.bump_generation();
+                    }
+                }
+            } else {
+                // Zoom out
+                if !self.overview.is_active() {
+                    let fit_page = self.fit_page_zoom();
+                    if !self.engine.flow().is_reflow() && self.zoom > fit_page + 0.01 {
+                        let next = self.zoom / MAGNIFY_STEP;
+                        if next <= fit_page * 1.03 {
+                            self.set_zoom(fit_page, ZoomMode::FitPage);
+                        } else {
+                            self.set_zoom(next, ZoomMode::Manual);
+                        }
+                    } else if page_count > 1 {
+                        let origin = self.reading_anchor().map_or(PageIndex(0), |a| a.page);
+                        if let Some(loc) = self.current_location() {
+                            self.history.push_jump(loc);
+                        }
+                        self.overview.level =
+                            crate::overview::OverviewLevel::Normal.zoom_out(page_count);
+                        self.overview.origin_page = origin;
+                        self.overview.selected_page = origin;
+                        self.overview.hovered_page = None;
+                        let mid_y = self.app_layout.canvas.y + self.app_layout.canvas.height * 0.5;
+                        self.overview.pending_anchor = Some((origin, mid_y));
+                        self.refresh_overview_layout();
+                        self.bump_generation();
+                    }
+                } else {
+                    let next = self.overview.level.zoom_out(page_count);
+                    if next != self.overview.level {
+                        let anchor_y = self
+                            .overview
+                            .cells
+                            .iter()
+                            .find(|c| c.page == self.overview.selected_page)
+                            .map_or(
+                                self.app_layout.canvas.y + self.app_layout.canvas.height * 0.5,
+                                |c| c.cell_rect.y + c.cell_rect.height * 0.5,
+                            );
+                        self.overview.level = next;
+                        self.overview.pending_anchor =
+                            Some((self.overview.selected_page, anchor_y));
+                        self.refresh_overview_layout();
+                        self.bump_generation();
+                    }
+                }
+            }
+        }
+    }
+
+    fn overview_scroll_by_rows(&mut self, rows: f64) {
+        let Some(grid) = self.overview.last_grid else {
+            return;
+        };
+        let max_scroll = grid.max_scroll_row();
+        if max_scroll <= 0.0 {
+            self.overview.scroll_row = 0.0;
+            return;
+        }
+        self.overview.pending_anchor = None;
+        self.overview.scroll_row = (self.overview.scroll_row + rows).clamp(0.0, max_scroll);
+        self.refresh_overview_layout();
+        self.bump_generation();
+    }
+
+    fn jump_from_overview(&mut self, page: PageIndex) {
+        self.overview.reset();
+        self.set_zoom(self.fit_page_zoom(), ZoomMode::FitPage);
+        self.navigate_to(
+            DocumentLocation {
+                page,
+                target_region: None,
+            },
+            false,
+        );
+    }
+
+    fn handle_overview_key(&mut self, key: &Key, physical_key: PhysicalKey) -> bool {
+        let page_count = (self.layout.placements().len() as u32).max(1);
+        let cols = self.overview.last_grid.map_or(4, |g| g.cols);
+        let vis_rows = self.overview.last_grid.map_or(2, |g| g.visible_rows);
+        let mut cur = self.overview.selected_page.0;
+        match (key, physical_key) {
+            (Key::Named(NamedKey::Escape), _) => {
+                let origin = self.overview.origin_page;
+                self.jump_from_overview(origin);
+                return true;
+            }
+            (Key::Named(NamedKey::Enter), _) => {
+                let target = self.overview.selected_page;
+                self.jump_from_overview(target);
+                return true;
+            }
+            (Key::Named(NamedKey::ArrowLeft), _) => cur = cur.saturating_sub(1),
+            (Key::Named(NamedKey::ArrowRight), _) => cur = (cur + 1).min(page_count - 1),
+            (Key::Named(NamedKey::ArrowUp), _) => cur = cur.saturating_sub(cols),
+            (Key::Named(NamedKey::ArrowDown), _) => cur = (cur + cols).min(page_count - 1),
+            (Key::Named(NamedKey::PageUp), _) | (_, PhysicalKey::Code(KeyCode::PageUp)) => {
+                cur = cur.saturating_sub(cols * vis_rows);
+            }
+            (Key::Named(NamedKey::PageDown), _) | (_, PhysicalKey::Code(KeyCode::PageDown)) => {
+                cur = (cur + cols * vis_rows).min(page_count - 1);
+            }
+            (Key::Named(NamedKey::Home), _) => cur = 0,
+            (Key::Named(NamedKey::End), _) => cur = page_count - 1,
+            _ => return false,
+        }
+        self.overview.selected_page = PageIndex(cur);
+        if let Some(grid) = self.overview.last_grid {
+            let row = f64::from(cur / grid.cols);
+            let vis = f64::from(grid.visible_rows).max(1.0);
+            if row < self.overview.scroll_row {
+                self.overview.scroll_row = row;
+            } else if row + 1.0 > self.overview.scroll_row + vis {
+                self.overview.scroll_row = (row + 1.0 - vis).clamp(0.0, grid.max_scroll_row());
+            }
+        }
+        self.refresh_overview_layout();
+        self.bump_generation();
+        true
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_overview_scene(
+    scene: &mut crate::scene::SceneBuilder<'_>,
+    theme: &Theme,
+    app_layout: AppLayout,
+    layout: &PageLayoutIndex,
+    overview: &crate::overview::OverviewState,
+    outline: &[OutlineNode],
+    previews: &PagePreviewCache,
+    ui_text: &mut UiTextRenderer,
+    scale_factor: f64,
+) {
+    scene.fill_rect(RectI::from(app_layout.toolbar), theme.colors.chrome);
+    scene.fill_rect(RectI::from(app_layout.sidebar), theme.colors.chrome);
+    scene.fill_rect(RectI::from(app_layout.status), theme.colors.chrome);
+    scene.fill_rect(RectI::from(app_layout.canvas), theme.colors.canvas);
+
+    let canvas_i = RectI::from(app_layout.canvas);
+    scene.push_clip(canvas_i);
+
+    let chapters = crate::overview::extract_chapters(outline);
+    let selected = overview.selected_page;
+    let origin = overview.origin_page;
+    let hovered = overview.hovered_page;
+    let level = overview.level;
+    let s = scale_factor.max(0.5);
+    let page_count = (layout.placements().len() as u32).max(1);
+    let accent = theme.colors.selection;
+
+    let mut chapter_pills: Vec<(RectF, String)> = Vec::new();
+    for cell in &overview.cells {
+        let page_rect_i = RectI::from(cell.page_rect);
+        scene.fill_rect(page_rect_i, theme.colors.paper);
+
+        if let Some(preview) = previews.get_variant(cell.page, layout.render_variant) {
+            scene.draw_tile(preview, cell.page_rect, ImageSampling::Linear);
+        }
+        if page_rect_i.width >= 10 {
+            scene.stroke_rect(page_rect_i, 1, theme.colors.page_border);
+        }
+
+        if let Ok(idx) = chapters.binary_search_by_key(&cell.page, |c| c.page) {
+            let accent_h = (3.0 * s).round().max(2.0) as u32;
+            scene.fill_rect(
+                RectI {
+                    x: page_rect_i.x,
+                    y: page_rect_i.y,
+                    width: page_rect_i.width,
+                    height: accent_h.min(page_rect_i.height),
+                },
+                accent,
+            );
+            chapter_pills.push((cell.page_rect, chapters[idx].title.clone()));
+        }
+
+        if cell.page == origin && origin != selected {
+            let b = (6.0 * s).round().max(4.0) as u32;
+            scene.fill_rect(
+                RectI {
+                    x: page_rect_i.right() - b.min(page_rect_i.width) as i32,
+                    y: page_rect_i.y,
+                    width: b.min(page_rect_i.width),
+                    height: b.min(page_rect_i.height),
+                },
+                theme.colors.text,
+            );
+            scene.stroke_rect(page_rect_i, 1, theme.colors.text);
+        }
+
+        if hovered == Some(cell.page) && cell.page != selected {
+            scene.stroke_rect(page_rect_i, (2.0 * s).round().max(1.0) as u32, accent);
+        }
+
+        if cell.page == selected {
+            scene.stroke_rect(page_rect_i, (3.0 * s).round().max(2.0) as u32, accent);
+        }
+    }
+
+    // Perceptible UI-scale chapter title pills with collision avoidance.
+    let font_size = (match level {
+        crate::overview::OverviewLevel::Grid4x2 => 11.0,
+        crate::overview::OverviewLevel::Grid4x4 => 10.5,
+        crate::overview::OverviewLevel::Grid6x6 | crate::overview::OverviewLevel::Grid8x8 => 10.0,
+        _ => 9.5,
+    } * s) as f32;
+    let pill_h = ((f64::from(font_size) + 8.0 * s).round().max(16.0)) as u32;
+    let max_pill_w = ((190.0 * s).round().max(60.0)) as u32;
+    let mut placed: Vec<RectI> = Vec::new();
+    for (i, (page_rect, title)) in chapter_pills.into_iter().enumerate() {
+        let approx_w = ((title.chars().count() as f64 * f64::from(font_size) * 0.6) + 14.0 * s)
+            .round()
+            .clamp(40.0, f64::from(max_pill_w)) as u32;
+        let px = (page_rect.x as i32).min(
+            (app_layout.canvas.right() as i32 - approx_w as i32 - 4)
+                .max(app_layout.canvas.x as i32 + 2),
+        );
+        let mut py = page_rect.y as i32 + (3.0 * s).round() as i32;
+        let mut rect = RectI {
+            x: px,
+            y: py,
+            width: approx_w,
+            height: pill_h,
+        };
+        if placed.iter().any(|r| r.intersection(rect).is_some()) {
+            py += pill_h as i32 + 2;
+            rect.y = py;
+            if rect.bottom() > canvas_i.bottom()
+                || placed.iter().any(|r| r.intersection(rect).is_some())
+            {
+                continue;
+            }
+        }
+        placed.push(rect);
+        let pad = (5.0 * s).round().max(3.0) as i32;
+        let border = vec![
+            RectPaint {
+                rect: RectI {
+                    x: 0,
+                    y: 0,
+                    width: approx_w,
+                    height: 1,
+                },
+                color: accent,
+            },
+            RectPaint {
+                rect: RectI {
+                    x: 0,
+                    y: pill_h as i32 - 1,
+                    width: approx_w,
+                    height: 1,
+                },
+                color: accent,
+            },
+            RectPaint {
+                rect: RectI {
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: pill_h,
+                },
+                color: accent,
+            },
+            RectPaint {
+                rect: RectI {
+                    x: approx_w as i32 - 1,
+                    y: 0,
+                    width: 1,
+                    height: pill_h,
+                },
+                color: accent,
+            },
+        ];
+        let surface = ui_text.render(
+            [0x4F56_4348, i as u64, layout.render_variant, pill_h as u64],
+            approx_w,
+            pill_h,
+            theme.colors.chrome,
+            &border,
+            &[TextPaint {
+                text: title,
+                x: pad,
+                y: (3.0 * s).round() as i32,
+                max_width: approx_w.saturating_sub((pad * 2) as u32).max(1),
+                size: font_size,
+                color: theme.colors.text,
+                bold: true,
+                centered: false,
+            }],
+        );
+        scene.draw_surface(
+            surface,
+            RectF {
+                x: f64::from(rect.x),
+                y: f64::from(rect.y),
+                width: f64::from(rect.width),
+                height: f64::from(rect.height),
+            },
+            ImageSampling::Nearest,
+        );
+    }
+
+    // Bottom-right overview HUD pill.
+    let focus = hovered.unwrap_or(selected);
+    let ch_pos = chapters.partition_point(|c| c.page <= focus);
+    let ch_title = ch_pos.checked_sub(1).map(|i| chapters[i].title.as_str());
+    let level_label = level.label(page_count);
+    let hud_text = match ch_title {
+        Some(t) => format!(
+            "{level_label}  ·  {t}  —  p. {} / {page_count}",
+            focus.0 + 1
+        ),
+        None => format!("{level_label}  ·  p. {} / {page_count}", focus.0 + 1),
+    };
+    let hud_font = (11.5 * s) as f32;
+    let hud_h = (24.0 * s).round().max(18.0) as u32;
+    let hud_w = ((hud_text.chars().count() as f64 * f64::from(hud_font) * 0.6) + 20.0 * s)
+        .round()
+        .clamp(100.0, (app_layout.canvas.width - 20.0).max(100.0)) as u32;
+    let margin = (10.0 * s).round() as i32;
+    let hud_x = (canvas_i.right() - hud_w as i32 - margin).max(canvas_i.x + 2);
+    let hud_y = (canvas_i.bottom() - hud_h as i32 - margin).max(canvas_i.y + 2);
+    let hud_surface = ui_text.render(
+        [0x4F56_4855, 0, layout.render_variant, hud_h as u64],
+        hud_w,
+        hud_h,
+        theme.colors.chrome,
+        &[],
+        &[TextPaint {
+            text: hud_text,
+            x: (8.0 * s).round() as i32,
+            y: (4.0 * s).round() as i32,
+            max_width: hud_w.saturating_sub((16.0 * s).round() as u32).max(1),
+            size: hud_font,
+            color: theme.colors.text,
+            bold: false,
+            centered: false,
+        }],
+    );
+    scene.draw_surface(
+        hud_surface,
+        RectF {
+            x: f64::from(hud_x),
+            y: f64::from(hud_y),
+            width: f64::from(hud_w),
+            height: f64::from(hud_h),
+        },
+        ImageSampling::Nearest,
+    );
+
+    scene.pop_clip();
+}
+
+impl ViewerApp {
     /// How a reflowable document is laid out now: reflowed to the canvas,
     /// or as Letter pages.
     fn open_flow(&self) -> DocumentFlow {
@@ -1406,6 +1821,31 @@ impl ViewerApp {
 
     fn publish_intent_if_needed(&mut self) {
         if !self.intent_dirty {
+            return;
+        }
+        if self.overview.is_active() {
+            self.refresh_overview_layout();
+            let focus = self
+                .overview
+                .hovered_page
+                .unwrap_or(self.overview.selected_page);
+            let cols = self.overview.last_grid.map_or(4, |g| g.cols);
+            let ordered = crate::overview::prioritized_pages(&self.overview.cells, focus, cols);
+            let mut intent = ViewportIntent::empty();
+            intent.generation = self.generation;
+            intent.viewport_device = SizeF {
+                width: self.app_layout.canvas.width,
+                height: self.app_layout.canvas.height,
+            };
+            intent.zoom = self.zoom;
+            intent.thumbnail_pages = ordered.into();
+            intent.hover_page = self.overview.hovered_page;
+            intent.changed_at = Instant::now();
+            self.intent = intent;
+            self.conductor.publish_intent(self.intent.clone());
+            self.refresh_tile_snapshot();
+            self.seek_trace.mark_intent_published();
+            self.intent_dirty = false;
             return;
         }
         let hover_page = self
@@ -2055,6 +2495,19 @@ impl ViewerApp {
 
     fn handle_cursor_moved(&mut self, x: f64, y: f64) {
         self.input.pointer_position = PointF { x, y };
+        if self.overview.is_active() {
+            let hovered = if self.app_layout.canvas.contains(self.input.pointer_position) {
+                crate::overview::hit_test_exact(&self.overview.cells, self.input.pointer_position)
+            } else {
+                None
+            };
+            if hovered != self.overview.hovered_page {
+                self.overview.hovered_page = hovered;
+                self.intent_dirty = true;
+                self.damage.mark_full();
+                self.request_redraw();
+            }
+        }
         let hovered_control = self.hover_control_at(self.input.pointer_position);
         if hovered_control != self.hovered_control {
             self.hovered_control = hovered_control;
@@ -2601,6 +3054,17 @@ impl ViewerApp {
                     }
                     return;
                 }
+                if self.overview.is_active()
+                    && self.app_layout.canvas.contains(self.input.pointer_position)
+                {
+                    if let Some(page) = crate::overview::hit_test_exact(
+                        &self.overview.cells,
+                        self.input.pointer_position,
+                    ) {
+                        self.jump_from_overview(page);
+                    }
+                    return;
+                }
                 if self
                     .app_layout
                     .sidebar
@@ -2972,6 +3436,22 @@ impl ViewerApp {
         {
             self.reload_document();
             return;
+        }
+        if self.input.modifiers.control_key()
+            && matches!(key, Key::Character(character) if character.as_str() == "0")
+        {
+            if self.overview.is_active() {
+                let origin = self.overview.origin_page;
+                self.jump_from_overview(origin);
+            } else {
+                self.set_zoom(self.fit_page_zoom(), ZoomMode::FitPage);
+            }
+            return;
+        }
+        if self.overview.is_active() {
+            if self.handle_overview_key(key, physical_key) {
+                return;
+            }
         }
         // Some Linux keyboard stacks report PageUp/PageDown inconsistently as
         // logical named keys while a text/IME path is active.  Physical HID
@@ -3556,6 +4036,7 @@ impl ViewerApp {
     /// index, and history is rebuilt; only the window, presenter, and user
     /// preferences (theme, trim, colour mode) survive the swap.
     fn adopt_engine(&mut self, engine: Arc<dyn DocumentEngine>) -> Result<(), ViewerStartError> {
+        self.overview.reset();
         let page_count = engine.descriptor().page_count;
         let content_extents = vec![None; page_count as usize];
         self.render_variant = self.render_variant.wrapping_add(1);
@@ -3717,31 +4198,48 @@ impl ViewerApp {
                 pointer: self.input.pointer_position,
             })
         });
+        if self.overview.is_active() {
+            self.refresh_overview_layout();
+        }
         {
             let mut scene = self.scene.begin(self.theme.colors.canvas);
-            paint_scene(
-                &mut scene,
-                &self.theme,
-                self.app_layout,
-                &self.layout,
-                viewport_document,
-                self.zoom,
-                self.scroll.position,
-                &self.intent,
-                &self.tile_snapshot,
-                &self.previews,
-                &mut self.tile_scratch,
-                &mut self.painted_tiles,
-                &self.page_errors,
-                &self.page_artifacts,
-                &self.search_ui.hits,
-                self.search_ui.active,
-                &self.selection,
-                scrollbar,
-                hover_preview,
-                link_peek,
-                &self.measure,
-            );
+            if self.overview.is_active() {
+                paint_overview_scene(
+                    &mut scene,
+                    &self.theme,
+                    self.app_layout,
+                    &self.layout,
+                    &self.overview,
+                    &self.outline,
+                    &self.previews,
+                    &mut self.ui_text,
+                    self.scale_factor,
+                );
+            } else {
+                paint_scene(
+                    &mut scene,
+                    &self.theme,
+                    self.app_layout,
+                    &self.layout,
+                    viewport_document,
+                    self.zoom,
+                    self.scroll.position,
+                    &self.intent,
+                    &self.tile_snapshot,
+                    &self.previews,
+                    &mut self.tile_scratch,
+                    &mut self.painted_tiles,
+                    &self.page_errors,
+                    &self.page_artifacts,
+                    &self.search_ui.hits,
+                    self.search_ui.active,
+                    &self.selection,
+                    scrollbar,
+                    hover_preview,
+                    link_peek,
+                    &self.measure,
+                );
+            }
             for placement in chrome_surfaces {
                 scene.draw_surface(
                     placement.surface,
@@ -5003,17 +5501,33 @@ impl ApplicationHandler<ViewerEvent> for ViewerApp {
                     }
                     return;
                 }
-                // The interpreter's distance goes in as pixels; the model's
-                // own wheel scale still applies on top, as the setting says.
+                // The interpreter's distance goes in as pixels; Ctrl+wheel
+                // routes to unified magnification + multi-page overview zoom.
                 let viewport = Vec2d {
                     x: self.scroll.viewport_extent.width,
                     y: self.scroll.viewport_extent.height,
                 };
-                let moved =
-                    self.wheel
-                        .document(&sample, self.scroll.tuning.line_wheel_distance, viewport);
-                if moved.x != 0.0 || moved.y != 0.0 {
-                    self.scroll_by(ScrollCommand::WheelPixels(moved));
+                match self.wheel.document_action(
+                    &sample,
+                    self.scroll.tuning.line_wheel_distance,
+                    viewport,
+                ) {
+                    crate::wheel::WheelAction::Zoom(zoom) => {
+                        self.handle_overview_zoom_wheel(zoom, sample.at);
+                    }
+                    crate::wheel::WheelAction::Scroll(moved) => {
+                        if self.overview.is_active() {
+                            if moved.y != 0.0 {
+                                let pitch = self
+                                    .overview
+                                    .last_grid
+                                    .map_or(120.0, |g| g.row_pitch.max(1.0));
+                                self.overview_scroll_by_rows(moved.y / pitch);
+                            }
+                        } else if moved.x != 0.0 || moved.y != 0.0 {
+                            self.scroll_by(ScrollCommand::WheelPixels(moved));
+                        }
+                    }
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
