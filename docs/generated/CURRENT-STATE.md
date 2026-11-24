@@ -234,7 +234,7 @@ IMPLEMENTATION_MAP 4 to 2). Table-heavy files were dominated by
 narrow equal columns wrapping code spans, not by vertical spacing.
 See docs/benchmarks/2026-11-19-reader-markdown-pagination.md.
 
-> **Stale** — `watches "crates/liminal-reader/src/document/markdown/**"` was matched by `faa5982f`, which touched `crates/liminal-reader/src/document/markdown/engine.rs`. See [REVIEW-REQUIRED.md](REVIEW-REQUIRED.md#reader-markdown-page-inflation-came-from-hardened-soft-breaks-and-whole-block-page-breaks).
+> **Stale** — `watches "crates/liminal-reader/src/document/markdown/**"` was matched by `046d9b2b`, which touched `crates/liminal-reader/src/document/markdown/model.rs`. See [REVIEW-REQUIRED.md](REVIEW-REQUIRED.md#reader-markdown-page-inflation-came-from-hardened-soft-breaks-and-whole-block-page-breaks).
 
 ### Reader open classifies by content before extension
 

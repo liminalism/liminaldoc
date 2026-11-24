@@ -1,2 +1,5 @@
 # PDFs are byte-exact: an all-ASCII fixture must not get CRLF on checkout.
 *.pdf binary
+# AKR refuses CRLF (AKR-P003); core.autocrlf=true would write it on checkout.
+*.akr text eol=lf
+/docs/generated/*.md text eol=lf

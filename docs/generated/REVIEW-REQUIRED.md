@@ -9,6 +9,12 @@ What should not be trusted without re-checking: records the build flagged `stale
 
 ## Stale (12)
 
+### Reader Markdown page inflation came from hardened soft breaks and whole-block page breaks
+
+`verified` · `@docwrite.observation.reader-markdown-page-inflation/1` · observation · **stale** · [Reader Markdown page inflation came from hardened soft breaks and whole-block page breaks](CURRENT-STATE.md#reader-markdown-page-inflation-came-from-hardened-soft-breaks-and-whole-block-page-breaks)
+
+**Cause** — `watches "crates/liminal-reader/src/document/markdown/**"` was matched by `046d9b2b`, which touched `crates/liminal-reader/src/document/markdown/model.rs`.
+
 ### Nothing in Lege-ecosystem shapes, breaks or hyphenates book text
 
 `verified` · `@docwrite.observation.no-shaping-in-workspace/4` · observation · **stale** · [Nothing in Lege-ecosystem shapes, breaks or hyphenates book text](CURRENT-STATE.md#nothing-in-lege-ecosystem-shapes-breaks-or-hyphenates-book-text)
@@ -68,12 +74,6 @@ What should not be trusted without re-checking: records the build flagged `stale
 `verified` · `@docwrite.observation.writer-keystroke-cost-breakdown/1` · observation · **stale** · [Writer: a keystroke on a 591-page book rebuilt every paragraph, re-walked the model and re-shaped the chrome; revisions, a style signature and caches bring p50 from 11.7 to 3.1 ms](CURRENT-STATE.md#writer-a-keystroke-on-a-591-page-book-rebuilt-every-paragraph-re-walked-the-model-and-re-shaped-the-chrome-revisions-a-style-signature-and-caches-bring-p50-from-117-to-31-ms)
 
 **Cause** — `watches "crates/docwrite-typeset/src/book.rs"` was matched by `70e33562`, which touched `crates/docwrite-typeset/src/book.rs`.
-
-### Reader Markdown page inflation came from hardened soft breaks and whole-block page breaks
-
-`verified` · `@docwrite.observation.reader-markdown-page-inflation/1` · observation · **stale** · [Reader Markdown page inflation came from hardened soft breaks and whole-block page breaks](CURRENT-STATE.md#reader-markdown-page-inflation-came-from-hardened-soft-breaks-and-whole-block-page-breaks)
-
-**Cause** — `watches "crates/liminal-reader/src/document/markdown/**"` was matched by `faa5982f`, which touched `crates/liminal-reader/src/document/markdown/engine.rs`.
 
 ### Reader open classifies by content before extension
 
