@@ -11,7 +11,11 @@ be remapped before packaging a distributable release. The PDF engine, exprim
 source Lege-ecosystem declares; a local `../exprim` checkout is not used.
 Pointing exprim anywhere else links two copies of it through
 lege-render-wgpu and fails with E0308 "a different `exprim::...`".
-`cargo update -p exprim` moves to the current upstream tip.
+`Cargo.lock` pins exprim to the commit it was last resolved to, and a plain
+build keeps using it: exprim changes reach the reader only after they are
+pushed to exprim's `main` and the lock is refreshed. `cargo update -p exprim`
+moves to the current upstream tip; Lege-ecosystem's `cargo latest` refreshes
+this lockfile together with Lege's, so both link the same exprim commit.
 
 Performance work has reproducible headless benchmarks: `bench_corpus`
 (docwrite-app example) writes a long manuscript as `.legebook`, PDF and
