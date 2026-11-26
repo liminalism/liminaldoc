@@ -3,7 +3,12 @@ use crate::paint::PixelSurface;
 
 use super::{ColorMode, DocumentId, PageIndex};
 
-pub const TILE_SIZE: u32 = 256;
+/// The GPU presenter's atlas holds one image per 512 x 512 layer
+/// (`lege_gpu::presentation::MAX_IMAGE_EXTENT`), so a 256 px tile left three
+/// quarters of every layer empty and the atlas filled at a quarter of its
+/// pixel capacity. Larger tiles also render faster: on an 808-page scan a
+/// page took ~1.4x as long in 512 px tiles as whole, and ~2x in 256 px tiles.
+pub const TILE_SIZE: u32 = 512;
 const SQRT_2: f64 = std::f64::consts::SQRT_2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

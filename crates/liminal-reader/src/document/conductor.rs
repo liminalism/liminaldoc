@@ -736,7 +736,12 @@ impl Conductor {
             let has_preview = self
                 .previews
                 .contains_variant(page, self.layout.render_variant);
-            if (self.indexed_pages.contains(&page) && has_preview)
+            // The sweep indexes text only. Rendering a preview of every page
+            // read each page's image data (all 781 MB of an 808-page scan) and
+            // held ~128 MB of previews; previews now come only from the
+            // viewport's predicted, thumbnail and warm pages.
+            let _ = has_preview;
+            if self.indexed_pages.contains(&page)
                 || self.quarantined_pages.contains(&page)
                 || self.compile_states.contains_key(&page)
                 || self.queued.contains(&preview_key)
@@ -756,7 +761,6 @@ impl Conductor {
                     page,
                     CompileNeeds {
                         text_index: true,
-                        preview: !has_preview,
                         ..CompileNeeds::default()
                     },
                 );
@@ -768,10 +772,7 @@ impl Conductor {
             self.request_compile(
                 page,
                 CompileNeeds {
-                    text_index: !self.indexed_pages.contains(&page),
-                    preview: !self
-                        .previews
-                        .contains_variant(page, self.layout.render_variant),
+                    text_index: true,
                     ..CompileNeeds::default()
                 },
                 10,
@@ -1165,7 +1166,12 @@ impl Conductor {
     }
 
     fn evict_compiled_over_budget(&mut self) {
-        while self.memory.over_budget() > 0 {
+        // Compiled pages are charged only their transparency groups, which is
+        // nothing for a scan, so the byte budget alone kept every page the
+        // text-index sweep compiled. Bound the count as well; a page that is
+        // needed again recompiles in milliseconds.
+        const COMPILED_SOFT_LIMIT: usize = 48;
+        while self.memory.over_budget() > 0 || self.compiled.len() > COMPILED_SOFT_LIMIT {
             let intent = self.intent.load_full();
             let viewport_center = intent.viewport_document.center().y;
             let candidate = self

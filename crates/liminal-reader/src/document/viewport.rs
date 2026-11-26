@@ -244,7 +244,9 @@ impl ViewportPlanner {
         // A PageDown should normally enter an already-rendered page.  Keep
         // this strictly bounded, but give sequential reading three exact
         // pages of runway before falling back to low-resolution previews.
-        const FINAL_PREFETCH_TILE_BUDGET: usize = 160;
+        // 160 tiles of 256 px: the same pixel budget at any tile size.
+        const FINAL_PREFETCH_TILE_BUDGET: usize =
+            160 * 256 * 256 / (TILE_SIZE as usize * TILE_SIZE as usize);
         const FINAL_PREFETCH_PAGE_LIMIT: usize = 5;
         let mut final_prefetch_tiles = Vec::new();
         for page in predicted_pages

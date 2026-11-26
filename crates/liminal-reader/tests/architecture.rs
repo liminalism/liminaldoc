@@ -791,9 +791,14 @@ fn explicit_warm_hint_is_deferred_until_skimming_settles() {
 }
 
 #[test]
-fn idle_conductor_builds_the_document_wide_canonical_preview_layer() {
+fn idle_sweep_indexes_far_pages_without_rendering_their_previews() {
+    // The idle sweep used to render a preview of every page (a "document-wide
+    // canonical preview layer"). On an 808-page scan that read every page
+    // image (~0.8 GB) and held ~105 MB of previews; Kitab renders a quick
+    // preview only for pages being shown. The sweep now indexes text only,
+    // and previews follow the viewport (predicted, thumbnail, warm pages).
     use liminaldoc_reader::document::{
-        ConductorHandle, MemoryArbiter, TileCache, UpdateQueue, ViewportPlanner,
+        ConductorHandle, MemoryArbiter, SessionUpdate, TileCache, UpdateQueue, ViewportPlanner,
     };
     use liminaldoc_reader::geometry::Vec2d;
 
@@ -805,7 +810,7 @@ fn idle_conductor_builds_the_document_wide_canonical_preview_layer() {
     let memory = MemoryArbiter::new(128 * 1024 * 1024);
     let tiles = Arc::new(TileCache::new(engine.descriptor().id, memory.clone()));
     let updates = UpdateQueue::new(256, Arc::new(TestWake::default()));
-    let conductor = ConductorHandle::spawn(engine, layout.clone(), updates, memory, tiles)
+    let conductor = ConductorHandle::spawn(engine, layout.clone(), updates.clone(), memory, tiles)
         .expect("spawn preview conductor");
     let previews = conductor.previews();
     conductor.publish_intent(ViewportPlanner::default().build(
@@ -823,13 +828,26 @@ fn idle_conductor_builds_the_document_wide_canonical_preview_layer() {
 
     let last_page = PageIndex(23);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && !previews.contains(last_page) {
+    let mut indexed = false;
+    while Instant::now() < deadline && !indexed {
+        for update in updates.drain() {
+            if let SessionUpdate::PageIndexed { page, .. } = update
+                && page == last_page
+            {
+                indexed = true;
+            }
+        }
         std::thread::sleep(Duration::from_millis(2));
     }
+    let previewed = previews.contains(last_page);
     drop(conductor);
     assert!(
-        previews.contains(last_page),
-        "the idle sweep should eventually prepare even a far-off page"
+        indexed,
+        "the idle sweep should still index even a far-off page"
+    );
+    assert!(
+        !previewed,
+        "the idle sweep should not render a preview of a far-off page"
     );
 }
 

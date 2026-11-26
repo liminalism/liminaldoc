@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.0"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:97ca0cc903fb903e0a3ac6e59ad76f6dd3b0e724dded0cea1a66314430216527"
+    source_graph "sha256:4dbe5f89c9519bccc17a2339ad8edb0f78274dbac0bffda961e7cecbbdd6f9fd"
 }
 
 source ".akr/project.akr" {
@@ -29,8 +29,8 @@ source ".akr/records/docwrite/milestones.akr" {
 }
 
 source ".akr/records/docwrite/observations.akr" {
-    hash "sha256:0b784a53a19df464b0007fdc184c16739464701fa17c7e41d88d5b09e6627346"
-    records 35
+    hash "sha256:11dd461674f278732710715872bcc0bbbbd7edaf4c925a288e9ae2eacc98a11f"
+    records 37
 }
 
 source ".akr/records/docwrite/papercuts.akr" {
@@ -44,8 +44,8 @@ source ".akr/records/docwrite/requirements.akr" {
 }
 
 source ".akr/records/docwrite/work.akr" {
-    hash "sha256:9671a3c5766ed67b49a8a4aefd8b1aa35921ee02e671f6df0b1061cd943f6604"
-    records 43
+    hash "sha256:bdae8f4d5beeff33030aebb5a27b6e0998163caee283512d69669db05d5df61b"
+    records 44
 }
 
 source ".akr/records/lege/work.akr" {
@@ -542,6 +542,12 @@ resolution @docwrite.work.m7-pdf-links/1 {
     slot part_of
     to @docwrite.milestone.m7-open-items/1
     hash "sha256:86f4b48af279b33d1d47ea24d839c64b421a7cc2211bed1ca86a16e3a7802f27"
+}
+
+resolution @docwrite.work.reader-scan-memory-trial/1 {
+    slot derived_from
+    to @docwrite.observation.reader-memory-vs-kitab-scanned-book/2
+    hash "sha256:a17126903dd90137a797d1ed516ea6649ce6c28b56efade874fc7387d4e0c249"
 }
 
 resolution @docwrite.work.wpf-viewer-parity/1 {
@@ -1345,6 +1351,16 @@ seal @docwrite.observation.reader-markdown-page-inflation/1 {
     hash "sha256:9d5511623112be199d7afc073a762a47b4950c226749b5fee49cfdb23330d4d5"
 }
 
+seal @docwrite.observation.reader-memory-vs-kitab-scanned-book/1 {
+    state superseded
+    hash "sha256:d1b5c653c78358f0028a9f60b4099435e35185d852a5d07b5aff5f907655359b"
+}
+
+seal @docwrite.observation.reader-memory-vs-kitab-scanned-book/2 {
+    state verified
+    hash "sha256:a17126903dd90137a797d1ed516ea6649ce6c28b56efade874fc7387d4e0c249"
+}
+
 seal @docwrite.observation.reader-open-sniffs-content-first/1 {
     state superseded
     hash "sha256:b73be6b42e81274f9e38c0edda1dc44aebafc8cfd9d0a92d7ab8bb839ff5f481"
@@ -1793,6 +1809,11 @@ seal @docwrite.work.pdf-startup-latency/1 {
 seal @docwrite.work.reader-markdown-carousel/1 {
     state completed
     hash "sha256:d50418cedeb0c5b0fc9a9edb990d83068b65353ef0b84663c63c4b528556257f"
+}
+
+seal @docwrite.work.reader-scan-memory-trial/1 {
+    state completed
+    hash "sha256:f495b24da000d75c0bd888705d99d884ead0e0a7532d83aab561d9794a2ebcb2"
 }
 
 seal @docwrite.work.reader-writer-responsiveness/1 {

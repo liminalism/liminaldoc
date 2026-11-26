@@ -464,6 +464,28 @@ record docwrite.work.reader-markdown-carousel/1 : work {
     author "dk"
 }
 
+record docwrite.work.reader-scan-memory-trial/1 : work {
+    title "Trial fixes for reader memory on large scanned PDFs (presenter device, cache bounds, tiling vs whole page)"
+    state completed
+    intent """
+        The reader used 5-9x Kitab's memory on an 808-page scan; the user asked to try the proposed fixes and test whether tiling is really better than whole-page rendering, measuring each change against a baseline.
+        """
+    trace [
+        "User's cargo update moved exprim to 72357682; there the 781 MB scan opens in 16 ms with 11 MB WS, so the xref-rebuild fix is already upstream.",
+        "Reader still reaches 1.2 GB WS in 4 s on latest exprim: its own background sweep reads every page image, not the engine open.",
+        "Presenter shared lege-gpu's compute device (max limits, Performance memory hint, coop-matrix); trial gives the reader a Dedicated presentation device with downlevel limits and MemoryUsage hint.",
+        "Dedicated presenter device saved ~100 MB commit only; NVIDIA Vulkan driver alone commits ~215 MB, Intel ICD ~50 MB more. Kitab avoids it via GPUI on Direct3D.",
+        "Index sweep requested a preview of every page: 105 MB of previews and every image read. Sweep now indexes text only; previews follow the viewport.",
+        "Compiled pages were charged only transparency-group bytes, ~0 for scans, so all 808 stayed resident; added a 48-page count cap.",
+        "exprim compile read each page image: codec payloads were copied, and windowed object parsing scanned 512 KB for endstream before growing. Fixed both upstream in exprim.",
+        "256 px tiles wasted 3/4 of each 512 px atlas layer and rendered 2x slower than whole pages in the probe; switched to 512 px tiles.",
+        "Atlas evicts only when full, so its cap is its size; capped at 2 banks (128 MiB) and set the shared budget to 192 MiB.",
+        "exprim CPU backend defaults (96 MiB image cache, 256 MiB buffer pool) suit batch rendering; reader now passes 48 MiB and 16 MiB via a new with_cpu_backend constructor."
+    ]
+    derived_from [ @docwrite.observation.reader-memory-vs-kitab-scanned-book ]
+    author "dk"
+}
+
 record docwrite.work.reader-writer-responsiveness/1 : work {
     title "Reader interaction pipeline and writer keystroke path on long documents"
     state completed

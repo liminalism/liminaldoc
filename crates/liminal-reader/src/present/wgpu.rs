@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use lege_gpu::presentation::{
     GpuCompositor, ImageKey, ImageQuad, ImageSource, MAX_IMAGE_EXTENT, PresentationConfig,
-    PresentationError, Rect, Sampling,
+    PresentationDevice, PresentationError, Rect, Sampling,
 };
 use winit::window::Window;
 
@@ -31,7 +31,17 @@ impl WgpuPresenter {
             window.clone(),
             width.max(1),
             height.max(1),
-            PresentationConfig::default(),
+            // The reader runs no GPU compute: sharing Lege's compute device
+            // committed ~360 MB on an NVIDIA Vulkan driver before any page.
+            // Two 64 MiB atlas banks hold 128 tiles of 512 px, about ten
+            // pages at a typical zoom. The atlas evicts only when full, so
+            // its cap is its size: at four banks it reached 256 MiB, and the
+            // NVIDIA driver committed that much process memory beside it.
+            PresentationConfig {
+                device: PresentationDevice::Dedicated,
+                max_atlas_banks: 2,
+                ..PresentationConfig::default()
+            },
         )
         .map_err(|error| PresentError::Backend(error.to_string()))?;
         Ok(Self {

@@ -558,6 +558,7 @@ pub struct ViewerApp {
     gpu_diagnostics: bool,
     seek_diagnostics: bool,
     last_gpu_diagnostics: Instant,
+    last_memory_diagnostics: Instant,
 
     theme: Theme,
     app_layout: AppLayout,
@@ -706,7 +707,13 @@ impl ViewerApp {
             1,
             &theme.metrics,
         ));
-        let memory = MemoryArbiter::new(1024 * 1024 * 1024);
+        // Tiles, previews, compiled pages and the GPU atlas share this. At
+        // 1 GiB nothing was evicted before a long scroll had kept hundreds
+        // of megabytes of tiles; Kitab keeps the pages on screen plus two.
+        // The atlas is capped at 128 MiB (two banks, see `present::wgpu`),
+        // which leaves 64 MiB of CPU tiles: the visible pages plus the
+        // prefetch runway at a typical zoom.
+        let memory = MemoryArbiter::new(192 * 1024 * 1024);
         let tiles = Arc::new(TileCache::new(engine.descriptor().id, memory.clone()));
         let tile_snapshot = tiles.frame_snapshot();
         let conductor = ConductorHandle::spawn(
@@ -782,6 +789,7 @@ impl ViewerApp {
                 Ok("1")
             ),
             last_gpu_diagnostics: Instant::now() - Duration::from_secs(1),
+            last_memory_diagnostics: Instant::now() - Duration::from_secs(1),
             theme,
             app_layout: zero_layout,
             input: InputState::default(),
@@ -914,8 +922,7 @@ impl ViewerApp {
                 if let Err(error) = std::thread::Builder::new()
                     .name("reader-gpu-prepare".to_owned())
                     .spawn(move || {
-                        let result = lege_gpu::compute::SharedGpuContext::get()
-                            .map(|_| ())
+                        let result = lege_gpu::presentation::prepare_dedicated()
                             .map_err(|error| error.to_string());
                         let _ = proxy.send_event(ViewerEvent::GpuPrepared(result));
                     })
@@ -1891,7 +1898,31 @@ impl ViewerApp {
             .map(|placement| placement.page)
     }
 
+    /// With `LEGE_VIEWER_GPU_DIAGNOSTICS=1`, once a second: what the memory
+    /// arbiter holds by category, and how many pages keep geometry.
+    fn report_memory_diagnostics(&mut self) {
+        if !self.gpu_diagnostics || self.last_memory_diagnostics.elapsed() < Duration::from_secs(1)
+        {
+            return;
+        }
+        self.last_memory_diagnostics = Instant::now();
+        let mib = |category| self.memory.category_bytes(category) as f64 / (1024.0 * 1024.0);
+        eprintln!(
+            "viewer-memory total={:.1}MiB tiles={:.1} gpu_tiles={:.1} previews={:.1} compiled={:.1} text={:.1} images={:.1} tile_entries={} page_artifacts={}",
+            self.memory.total_bytes() as f64 / (1024.0 * 1024.0),
+            mib(CacheCategory::Tiles),
+            mib(CacheCategory::GpuTiles),
+            mib(CacheCategory::Thumbnails),
+            mib(CacheCategory::Compiled),
+            mib(CacheCategory::Text),
+            mib(CacheCategory::Images),
+            self.tiles.len(),
+            self.page_artifacts.len(),
+        );
+    }
+
     fn drain_updates(&mut self) {
+        self.report_memory_diagnostics();
         let mut any_visible_change = false;
         let mut tile_pages_changed = HashSet::new();
         let mut trim_extents_changed = false;

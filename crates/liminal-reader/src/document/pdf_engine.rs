@@ -11,7 +11,7 @@ use exprim::render_api::{
     AnnotationMode, Background, CancellationToken, OutputFormat, OutputResidency, PageTransform,
     RenderColorPolicy, RenderLimits, RenderQuality, RenderRequest,
 };
-use exprim::render_cpu::{CpuBackendOptions, CpuWorkerContext};
+use exprim::render_cpu::{CpuBackend, CpuBackendOptions, CpuWorkerContext};
 use exprim::source::MmapSource;
 use exprim::text::{CharType, TextPage, TextPageOptions};
 use lege_render_wgpu::{
@@ -544,9 +544,20 @@ fn raster_pdf_tile(
     // lets TextFirst tiles appear without waiting for WGPU initialization.
     let renderer = renderer
         .get_or_init(|| {
-            ExperimentalImageRenderer::new(renderer_preference, CpuBackendOptions::default())
-                .map(Arc::new)
-                .map_err(|error| Arc::from(error.to_string()))
+            // exprim's defaults (a 96 MiB decoded-image cache and a 256 MiB
+            // pool of finished buffers) suit batch rendering. A viewer
+            // renders the pages on screen and a few ahead: 48 MiB holds
+            // about five decoded page scans, so every tile of those pages
+            // decodes its image once, and 16 MiB pools the tile buffers the
+            // raster workers have in flight.
+            ExperimentalImageRenderer::with_cpu_backend(
+                renderer_preference,
+                CpuBackend::new(CpuBackendOptions::default())
+                    .with_cache_bytes(48 << 20, 48 << 20, 32 << 20)
+                    .with_surface_pool_bytes(16 << 20),
+            )
+            .map(Arc::new)
+            .map_err(|error| Arc::from(error.to_string()))
         })
         .as_ref()
         .map_err(|error| DocumentEngineError::Engine(error.to_string()))?;

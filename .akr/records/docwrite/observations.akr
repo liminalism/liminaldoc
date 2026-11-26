@@ -482,6 +482,47 @@ record docwrite.observation.reader-markdown-page-inflation/1 : observation {
     author "dk"
 }
 
+record docwrite.observation.reader-memory-vs-kitab-scanned-book/1 : observation {
+    title "Reader uses 5-9x Kitab's memory on an 808-page scanned book; most is viewer, not exprim"
+    state superseded
+    statement """
+        808-page scan (one 2578x3487 DCT image per page, broken xref), release build, first page settled. Kitab 1.5.1 (MuPDF): 132 MB private / 76 MB private WS. Reader, GPU presenter: 743 MB private / 450 MB private WS / 1.25 GB WS. Split: (1) GPU presenter (lege-gpu vision-runtime GpuContext on NVIDIA Vulkan) costs ~365 MB commit, ~70 MB resident with no document open (software presenter: 14 MB); coop GEMM off or integrated adapter does not reduce it. (2) Software presenter with the book: 337 MB private; exprim alone on the same path measured 89 MB after 22 pages and 138 MB after rendering all pages, so ~180-250 MB is viewer caches (preview cache budget 128 MB, exact-tile prefetch of 5 pages, 1 GiB MemoryArbiter). (3) ~750 MB of the WS is the mmap touched by exprim's full-file xref rebuild: shared, not private. Compiled pages are charged only estimated_peak_bytes (transparency groups), ~0 for scans, so the arbiter undercounts.
+        """
+    observed_at git:740f065f11bbd4e7205684d852c884b66bf972af
+    method command
+    watches [
+        "crates/liminal-reader/src/document/preview.rs",
+        "crates/liminal-reader/src/document/cache.rs",
+        "crates/liminal-reader/src/document/viewport.rs",
+        "crates/liminal-reader/src/app.rs",
+        "crates/liminal-reader/src/present/**"
+    ]
+    confidence medium
+    author "dk"
+}
+
+record docwrite.observation.reader-memory-vs-kitab-scanned-book/2 : observation {
+    title "Reader uses 5-9x Kitab's memory on an 808-page scanned book; most is viewer, not exprim"
+    state verified
+    statement """
+        808-page scan (one 2578x3487 DCT image per page), release build on exprim 72357682, after 400 wheel notches. Kitab 1.5.1 (MuPDF): 152 MB private / 88 MB private WS. Reader before the trial: 1,322 MB private / 763 MB private WS / 1.57 GB WS. Causes: (1) GPU presenter shared lege-gpu's compute device; the NVIDIA Vulkan driver alone commits ~215 MB (+~50 MB for the Intel ICD), ~65 MB resident. (2) The text-index sweep requested a preview of every page (~105 MB) and, through exprim compile, read every page image (~0.8 GB of mapped WS). (3) Compiled pages were charged ~0 for scans, so all stayed resident. (4) A 1 GiB MemoryArbiter evicted nothing during long scrolls. (5) 256 px tiles used a quarter of each 512 px atlas layer; the atlas grew to its 256 MiB cap. (6) exprim's 96 MiB image cache and 256 MiB buffer pool are batch-sized. Tiling cost in exprim alone, CPU, 1400 px pages: whole page ~42-50 ms, 512 px tiles ~1.3-1.4x, 256 px tiles ~2x; renderer memory about equal.
+        """
+    observed_at git:740f065f11bbd4e7205684d852c884b66bf972af
+    method command
+    watches [
+        "crates/liminal-reader/src/document/preview.rs",
+        "crates/liminal-reader/src/document/cache.rs",
+        "crates/liminal-reader/src/document/conductor.rs",
+        "crates/liminal-reader/src/document/viewport.rs",
+        "crates/liminal-reader/src/document/tile.rs",
+        "crates/liminal-reader/src/app.rs",
+        "crates/liminal-reader/src/present/**"
+    ]
+    confidence medium
+    supersedes [ @docwrite.observation.reader-memory-vs-kitab-scanned-book/1 ]
+    author "dk"
+}
+
 record docwrite.observation.reader-open-sniffs-content-first/1 : observation {
     title "Reader open classifies by content before extension"
     state superseded
